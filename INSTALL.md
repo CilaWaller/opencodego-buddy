@@ -1,0 +1,112 @@
+# opencodego-buddy 安装说明（换电脑用）v1.9.2
+
+这个插件以“自包含”方式分发：插件代码会复制到目标电脑的 DSH profile 内部，不依赖开发目录。安装脚本只复制运行时必需的文件，源码里的测试目录不会一起进去。
+
+## 功能
+
+- **设置 → 模型目录刷新**：拉取 OpenCode Go 订阅的模型列表，按需探活后通过 `configEditor` 写入 `llm-pi-ai` 的 `opencode-go` 路由（不直接改 `cordis.patch.yml`），HMR 就地生效。支持手动刷新（运行中可取消）、自动刷新（每天 / 每周指定星期 / 按间隔）。
+- **「NVIDIA」分段**：同一张卡片的第五个分段，一个 **一键探活** 按钮——探活全部模型、显示状态与延迟、把可用的写回 `llm-pi-ai` 的 `nvidia` 路由。NVIDIA 的 `/v1/models` 会继续列出已下线（410）与只有向量/检索端点（404）的模型，探活会把它们从对话目录里排除；新模型只写 id 与显示名，不猜上下文上限。表格按「先可用、再按延迟从快到慢」排序。
+- **省流量的刷新策略**：opencode-go 按目录指纹复用上次结果；失败项有负缓存；目录没变化时跳过配置写入。手动刷新会强制全量探活。NVIDIA 段不缓存复用，按钮的含义就是「现在重测一遍」。
+- **实时刷新日志**：按增量拉取，显示拉取列表、探活结果、排除原因和写入结果。
+- **会话头注入**：为 open / opencode / opencode-go 的 LLM 流请求注入 `x-opencode-session`，保持提示缓存。默认 `uuid` 模式（不把 DSH 内部会话 id 发给 relay）。
+- **剩余额度显示**：左侧边栏底部有一张 `OpenCode` 卡片；设置页「剩余额度」段显示滚动 / 每周 / 每月三个窗口的剩余百分比和距下次重置的倒计时。
+- **设置持久化**：自动刷新规则、目录缓存和负缓存写入 `~/.dsh/opencodego-buddy-state.json`；NVIDIA 的探活结果与延迟写入 `~/.dsh/nvidia-buddy-state.json`，重启 DSH 后都不会丢。
+
+## 前置条件
+
+1. 目标电脑已安装 DeepSeek Harness，且 profile 中带有 typert / remote / configEditor / llm 等基础插件（标准 desktop profile 自带）。
+2. profile 的 `cordis.patch.yml` 中已配置 `opencode-go` 路由，例如：
+
+   ```yaml
+   - id: llm-pi-ai
+     name: "@deepseek-ai/dsh-llm-pi-ai"
+     config:
+       providers:
+         opencode-go:
+           apiKeyEnv: OPENCODE_GO_API_KEY
+   ```
+
+   想用「NVIDIA」分段，还需在同一处配置 `nvidia` 路由（`apiKeyEnv: NVIDIA_API_KEY`，可省略 `baseURL`，默认 `https://integrate.api.nvidia.com/v1`）。没配置时该分段会显示「未找到 nvidia 路由」，不影响 opencode-go 那一半。
+3. 凭证 `OPENCODE_GO_API_KEY` / `NVIDIA_API_KEY` 需要在目标电脑上通过 DSH 的凭证机制单独配置一次。凭证出于安全考虑不会随插件包复制。
+4. 需要有效的 OpenCode Go / Go Plus 订阅；NVIDIA 分段需要可用的 NVIDIA API Key。
+
+## 方式一：自动安装（推荐，自包含）
+
+1. 把整个 `opencodego-buddy` 文件夹复制到目标电脑（U 盘 / 网盘都行）。
+2. 在该文件夹里打开 PowerShell，执行：
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\INSTALL-Windows.ps1
+   ```
+
+3. 脚本会自动完成：校验安装包、备份旧版本、复制插件到 profile 的 `.profile-src/opencodego-buddy`、更新
+   `package.json` 的依赖与 bundle 列表（保留原格式并备份）、用 DSH 自带的 pnpm 安装。
+4. **完全退出 DSH 后重启一次**（首次加载新 bundle 必须重启）。
+5. 打开 DSH → 设置 → 模型目录刷新 验证；侧边栏底部应出现 `OpenCode` 额度卡。
+
+如果你的 profile 不在默认位置（`%USERPROFILE%\.dsh\profiles\desktop`），指定路径：
+
+```powershell
+.\INSTALL-Windows.ps1 -ProfileDir "D:\your\path\.dsh\profiles\myprofile"
+```
+
+## 方式二：通过 DSH 界面安装
+
+1. 打开 DSH → 设置 → 插件（Plugins）→ 添加插件（Add plugin）。
+2. 选择解压后的 `opencodego-buddy` 文件夹。
+3. 启用 bundle 后**完全重启 DSH**。
+
+注意：这种方式通常是链接到原文件夹，安装后不要删除或移动该文件夹；方式一会把代码复制进 profile，更适合 U 盘分发。
+
+## 方式三：手动安装（脚本失败时的兜底）
+
+1. 把文件夹复制到 profile 下：`<profile>\.profile-src\opencodego-buddy`
+2. 编辑 `<profile>\package.json`：
+   - `dependencies` 里加：`"opencodego-buddy": "file:./.profile-src/opencodego-buddy"`
+   - `dsh.profile.bundles` 数组里加一项：`"opencodego-buddy"`
+3. 在 profile 目录执行：
+
+   ```powershell
+   pnpm install --dir "<profile>" --config.file-link=copy --no-frozen-lockfile
+   ```
+
+4. 完全重启 DSH 后到 设置 → 模型目录刷新 验证。
+
+## 卸载
+
+```powershell
+.\INSTALL-Windows.ps1 -Uninstall
+```
+
+脚本会备份 `profile/package.json`、移除依赖与 bundle 条目、删除 `.profile-src/opencodego-buddy`，再执行一次 pnpm install。状态文件 `~/.dsh/opencodego-buddy-state.json` 默认保留，可手动删除。
+
+## 验证清单
+
+- 设置左侧列表出现「模型目录刷新」。
+- 卡片顶部分段有 **刷新 / 日志 / 额度 / 会话 / NVIDIA** 五项；「刷新」页顶部有「立即刷新 / 取消刷新」。
+- 左侧边栏底部（用户头像上方）出现 `OpenCode` 卡片。
+- 点击「立即刷新」，日志出现探活进度；刷新中按钮旁出现「取消刷新」，点击可中止本次刷新；完成后设置页左侧显示模型清单。
+- 切到「NVIDIA」：顶部不再显示 opencode-go 的两个按钮，出现路由信息（端点、凭证状态）与模型表格。点「立即探活」应看到 410/404 的模型被标为「不可用」并写出原因；点行内「探活」可单独验证一个模型。
+- 「写入目录」在可用清单与目录一致时是禁用的，这属于正常现象。
+- 「下次：…」跟随界面语言显示（英文界面不会出现中文时间）。
+- 若额度显示 `–`：检查 `OPENCODE_GO_API_KEY` 是否已配置，以及 DSH 是否在凭证配置后重启过。
+- 若 NVIDIA 分段显示「未找到 nvidia 路由」：profile 的 `cordis.patch.yml` 里还没配 `nvidia` 路由，或插件加载后没有重启。
+
+## 升级 / 改代码
+
+安装是复制快照（方式一 / 三），改了源码后不会自动生效。重新运行安装脚本（会先把旧目录移到 `.bak`）或重新复制文件并 `pnpm install`，然后**完全重启 DSH**。
+
+改完代码建议先跑测试（Node 不在 PATH 时用 DSH 自带的）：
+
+```powershell
+& "$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe" --test
+```
+
+## 包内容
+
+- `index.js` / `client.js` / `typert.host.js` / `methods.js` — opencode-go 那一半（宿主服务、客户端 UI、远程方法表与调用描述）。
+- `nvidia.js` / `nv-methods.js` — NVIDIA 探活服务与它的方法表；`typert.host.js` 把两个命名空间合并进同一份清单。
+- `cordis.patch.yml` — bundle 插入行。
+- `locale/`、`docs/`、`icon.svg` — 本地化、文档、图标。
+- `INSTALL-Windows.ps1` / `INSTALL.md` — 本安装脚本与说明（仅分发用，不影响插件运行）。
+- `test/` — 纯函数与契约测试，不随包分发；在源码目录运行 `npm test` 即可。

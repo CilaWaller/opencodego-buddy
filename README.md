@@ -1,0 +1,71 @@
+# opencodego-buddy
+
+一个 DeepSeek Harness（DSH）插件，用探活让 `llm-pi-ai` 路由的模型清单保持诚实。
+
+打开 **设置 → 模型目录刷新**，一张卡片五个分段：
+
+| 分段 | 做什么 |
+|---|---|
+| 刷新 | 读订阅目录、探活、把可用的写回 `opencode-go` 路由；支持取消、自动刷新（每天 / 每周指定星期 / 按间隔） |
+| 日志 | 实时滚动日志：拉取列表、探活结果、排除原因、写入结果 |
+| 额度 | OpenCode Go 的滚动 / 每周 / 每月剩余额度与重置倒计时 |
+| 会话 | `x-opencode-session` 头注入状态与命中次数 |
+| **NVIDIA** | **一键探活**：探活全部模型、逐行显示可用性与延迟、把可用的写回 `nvidia` 路由 |
+
+## 为什么需要探活
+
+`GET /v1/models` 回答的是「这个账号能看到什么」，不是「这个账号能对话什么」：
+
+- 已下线的模型仍留在列表里，对话请求返回 **410** 并带下线日期；
+- 向量 / 检索 / 分类 / 重排模型根本没有 Chat Completions 端点，返回 **404**；
+- 实测某个账号的 31 个目录模型里，只有 13~15 个真正可对话。
+
+所以目录必须靠一次最小对话请求筛出来，不能直接采纳 `/models`。
+
+## 写入的内容
+
+- 可用（2xx）写入；
+- 终态失败（400/403/404/410/422）一律不写；
+- 暂时失败（429/5xx/超时）只保留**本来就在目录里**的模型——一次限流不该删掉一个能用的模型；
+- **已存在的模型条目原样保留**（`name`、`contextWindow`、`maxTokens`、`input`、`reasoningEfforts`、`compat`）；
+- 新模型只写 `id` 与由 id 推导的显示名，容量交给 pi-ai 的路由默认值（内置目录只描述 20 个 NVIDIA 模型，凭空编 `contextWindow` 会让请求被静默切成错误尺寸）；
+- 通过 `configEditor` 写入，合并 inherited 与 current 两层，只替换 `providers.<route>.models`，其它 provider 不受影响；
+- 没有任何可用模型时拒绝写入，不会清空目录。
+
+## 安装
+
+见 [INSTALL.md](INSTALL.md)。自包含分发：解压后在目录里运行
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\INSTALL-Windows.ps1
+```
+
+然后完全退出并重启 DSH。
+
+前置条件：目标 profile 的 `cordis.patch.yml` 里已配置对应路由，且 `OPENCODE_GO_API_KEY` / `NVIDIA_API_KEY` 凭证已配置。**API Key 不随插件分发。**
+
+## 开发
+
+```sh
+npm test        # 28 项 node:test
+```
+
+测试覆盖状态分类、保留规则、条目合并、状态清理，以及双命名空间契约：两个方法表各自实现、Typert 清单 id 唯一、`$mount` 只调用一次、设置页注册早于挂载、中英文案完整、主题 token 存在。
+
+## 结构
+
+```
+index.js            opencode-go 那一半的宿主服务
+nvidia.js           NVIDIA 探活服务
+client.js           浏览器 UI（单次 $mount 携带 ogrefresh + nvprobe 两个命名空间）
+methods.js          opencode-go 的 Remote 方法表
+nv-methods.js       NVIDIA 的 Remote 方法表
+typert.host.js      合并后的 Typert 清单
+cordis.patch.yml    bundle 插入行
+locale/ docs/ icon.svg / assets/   本地化、文档、图标（assets 是市场卡片位图）
+awesome-entry.yml   awesome-dsh-plugin 收录条目草稿
+```
+
+## 许可
+
+MIT

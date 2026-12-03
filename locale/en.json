@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "OpenCode Go catalog refresh",
+    "description": "Refresh the models available on your opencode-go subscription under Settings > Catalog refresh: manual refresh, an auto-refresh switch with daily, weekly or interval schedules, and a live rolling log with the updated model list. The same card's NVIDIA segment probes every model on the nvidia route and writes the usable list back into the catalog.",
+    "detail": "docs/DETAIL.md"
+  }
+}

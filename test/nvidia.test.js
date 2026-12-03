@@ -1,0 +1,311 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+import {
+  buildModels,
+  classifyStatus,
+  collectIds,
+  displayName,
+  modelsSignature,
+  sanitizeResults,
+  usableIds,
+  vendorOf,
+} from '../nvidia.js'
+import { METHODS, METHOD_NAMES } from '../methods.js'
+import { NV_METHODS, NV_METHOD_NAMES } from '../nv-methods.js'
+import { TYPERT } from '../typert.host.js'
+
+// ── classification ────────────────────────────────────────────────────────
+
+test('nv status: retirement and missing chat endpoint are terminal', () => {
+  assert.equal(classifyStatus(200), 'ok')
+  assert.equal(classifyStatus(401), 'auth')
+  assert.equal(classifyStatus(410), 'dead') // model reached end of life
+  assert.equal(classifyStatus(404), 'dead') // no chat endpoint for this account
+  assert.equal(classifyStatus(400), 'dead')
+  assert.equal(classifyStatus(422), 'dead')
+  assert.equal(classifyStatus(429), 'slow')
+  assert.equal(classifyStatus(500), 'slow')
+  assert.equal(classifyStatus(0), 'slow')
+})
+
+test('nv names: display name and vendor come from the id', () => {
+  assert.equal(displayName('nvidia/nemotron-3.5-lightning-30b-a3b'), 'Nemotron 3.5 Lightning 30b A3b')
+  assert.equal(displayName('z-ai/glm-5.3-flash'), 'Glm 5.3 Flash')
+  assert.equal(displayName(''), '')
+  assert.equal(vendorOf('nvidia/x'), 'nvidia')
+  assert.equal(vendorOf('bare-model'), '')
+})
+
+// ── what gets probed and kept ─────────────────────────────────────────────
+
+test('nv collectIds: listing first, then route-only ids, no duplicates', () => {
+  assert.deepEqual(
+    collectIds(['a/1', 'a/2'], ['a/2', 'z/9']),
+    ['a/1', 'a/2', 'z/9'],
+  )
+  assert.deepEqual(collectIds([], []), [])
+  assert.deepEqual(collectIds(['a/1', '', null], [null]), ['a/1'])
+})
+
+test('nv usableIds: 2xx passes, terminal verdicts never do', () => {
+  const results = {
+    'a/1': { kind: 'ok' },
+    'a/2': { kind: 'dead' },
+  }
+  assert.deepEqual(usableIds({ results, configuredIds: [], order: ['a/1', 'a/2'] }), ['a/1'])
+})
+
+test('nv usableIds: a transient failure keeps only a model already in the route', () => {
+  const results = {
+    'a/1': { kind: 'slow' },
+    'a/2': { kind: 'slow' },
+    'a/3': { kind: 'ok' },
+  }
+  // a/1 stays because it was serving; a/2 is not onboarded on a failed probe.
+  assert.deepEqual(
+    usableIds({ results, configuredIds: ['a/1'], order: ['a/1', 'a/2', 'a/3'] }),
+    ['a/1', 'a/3'],
+  )
+})
+
+test('nv usableIds: an unprobed id is never kept', () => {
+  assert.deepEqual(usableIds({ results: {}, configuredIds: ['a/1'], order: ['a/1'] }), [])
+})
+
+test('nv usableIds: order follows the probe order', () => {
+  const results = { 'a/1': { kind: 'ok' }, 'a/2': { kind: 'ok' } }
+  assert.deepEqual(usableIds({ results, order: ['a/2', 'a/1'] }), ['a/2', 'a/1'])
+})
+
+// ── what gets written ─────────────────────────────────────────────────────
+
+test('nv buildModels: an existing entry keeps every field it already had', () => {
+  const existing = [{
+    id: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    name: 'Nemotron 3.5 Lightning 30B A3B',
+    contextWindow: 262144,
+    maxTokens: 262144,
+    input: ['text'],
+    reasoningEfforts: false,
+    compat: { supportsStore: false },
+  }]
+  const [entry] = buildModels({ ids: [existing[0].id], existing })
+  assert.deepEqual(entry, existing[0])
+  assert.notEqual(entry, existing[0], 'must be a copy, not the caller object')
+})
+
+test('nv buildModels: a new entry declares only what it can support', () => {
+  const [entry] = buildModels({
+    ids: ['z-ai/glm-5.3-flash'],
+    existing: [],
+    advertised: [{ id: 'z-ai/glm-5.3-flash', modalities: { input: ['text', 'image'] } }],
+  })
+  assert.equal(entry.id, 'z-ai/glm-5.3-flash')
+  assert.equal(entry.name, 'Glm 5.3 Flash')
+  assert.deepEqual(entry.input, ['text', 'image'])
+  // No invented capacities: pi-ai's route defaults apply instead.
+  assert.equal(entry.contextWindow, undefined)
+  assert.equal(entry.maxTokens, undefined)
+})
+
+test('nv buildModels: a listing without modalities leaves input unset', () => {
+  const [entry] = buildModels({ ids: ['a/b'], existing: [], advertised: [{ id: 'a/b' }] })
+  assert.equal(entry.input, undefined)
+})
+
+test('nv signature: unchanged lists compare equal, a renamed entry does not', () => {
+  const a = [{ id: 'a/b', name: 'A B', input: ['text'], contextWindow: 1000 }]
+  assert.equal(modelsSignature(a), modelsSignature([{ ...a[0] }]))
+  assert.notEqual(modelsSignature(a), modelsSignature([{ ...a[0], name: 'A B C' }]))
+  assert.notEqual(modelsSignature(['a/b']), modelsSignature([{ id: 'a/b' }]))
+})
+
+// ── persisted verdicts ────────────────────────────────────────────────────
+
+test('nv state: a week-old verdict is dropped, a fresh one is kept', () => {
+  const nowMs = Date.now()
+  const cleaned = sanitizeResults({
+    'keep/ok': { kind: 'ok', at: nowMs - 60 * 60 * 1000, status: 200, ms: 900 },
+    'drop/old': { kind: 'ok', at: nowMs - 8 * 24 * 60 * 60 * 1000 },
+    'bad/at': { kind: 'ok', at: 'nope' },
+    '': { kind: 'ok', at: nowMs },
+  }, nowMs)
+  assert.deepEqual(Object.keys(cleaned), ['keep/ok'])
+  assert.equal(cleaned['keep/ok'].ms, 900)
+})
+
+test('nv state: an unknown kind degrades to slow instead of being trusted', () => {
+  assert.equal(sanitizeResults({ 'a/b': { kind: 'weird', at: Date.now() } })['a/b'].kind, 'slow')
+})
+
+test('nv state: corrupt input yields an empty map', () => {
+  assert.deepEqual(sanitizeResults(null), {})
+  assert.deepEqual(sanitizeResults('nope'), {})
+})
+
+// ── the panel is deliberately small ───────────────────────────────────────
+
+test('nv methods: the surface is exactly one action and one read', () => {
+  assert.deepEqual(NV_METHOD_NAMES, ['refresh', 'status'])
+  assert.equal(new Set(NV_METHOD_NAMES).size, NV_METHOD_NAMES.length)
+  for (const gone of ['abort', 'probeOne', 'apply', 'setSchedule', 'clearLogs']) {
+    assert.ok(!NV_METHOD_NAMES.includes(gone), `${gone} should have been removed`)
+  }
+})
+
+test('nv methods: neither method takes arguments', () => {
+  for (const method of NV_METHODS) {
+    assert.deepEqual(method.params, [], `${method.method} must take no parameters`)
+  }
+})
+
+test('typert: one manifest carries both namespaces, ids unique', () => {
+  const ids = TYPERT.invocations.map((i) => i.id)
+  assert.equal(new Set(ids).size, ids.length, 'duplicate invocation id')
+  const byNamespace = new Map()
+  for (const invocation of TYPERT.invocations) {
+    byNamespace.set(invocation.namespace, (byNamespace.get(invocation.namespace) ?? 0) + 1)
+  }
+  assert.deepEqual([...byNamespace.keys()].sort(), ['nvprobe', 'ogrefresh'])
+  assert.equal(byNamespace.get('ogrefresh'), METHODS.length)
+  assert.equal(byNamespace.get('nvprobe'), NV_METHODS.length)
+})
+
+test('typert: each namespace targets its own service', () => {
+  for (const invocation of TYPERT.invocations) {
+    if (invocation.namespace === 'ogrefresh') {
+      assert.equal(invocation.service, 'ogRefreshPanel')
+    } else {
+      assert.equal(invocation.service, 'nvProbePanel')
+    }
+  }
+})
+
+// ── contracts ─────────────────────────────────────────────────────────────
+
+test('contract: every declared method is implemented by its service', () => {
+  const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  const nvidiaSource = readFileSync(new URL('../nvidia.js', import.meta.url), 'utf8')
+
+  const serviceBody = (text) => {
+    const start = text.indexOf('const service = {')
+    assert.ok(start > 0, 'no service object literal')
+    return text.slice(start, text.indexOf('\n  }\n', start))
+  }
+
+  // Inside the literal a method is a definition, a shorthand property, or an
+  // alias — all three are implementations.
+  const og = serviceBody(source)
+  for (const name of METHOD_NAMES) {
+    assert.match(og, new RegExp(`\\n    (?:async )?${name}(?:\\(|,|:)`),
+      `ogRefreshPanel does not implement ${name}`)
+  }
+  const nv = serviceBody(nvidiaSource)
+  for (const name of NV_METHOD_NAMES) {
+    assert.match(nv, new RegExp(`\\n    (?:async )?${name}(?:\\(|,|:)`),
+      `nvProbePanel does not implement ${name}`)
+  }
+})
+
+test('contract: the client declares exactly both host method tables', () => {
+  const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const declared = (prefix) => [...client.matchAll(new RegExp(`${prefix}\\('([A-Za-z0-9_]+)'`, 'g'))]
+    .map((m) => m[1])
+    .sort()
+  assert.deepEqual(declared('desc'), [...METHOD_NAMES].sort())
+  assert.deepEqual(declared('nvDesc'), [...NV_METHOD_NAMES].sort())
+})
+
+test('contract: both namespaces mount in ONE contribution', () => {
+  const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  // `$mount` rejects a second contribution from the same package, and that
+  // failure once rolled back the settings-page registration — the panel
+  // vanished from Settings entirely.
+  const mounts = [...client.matchAll(/ctx\.remote\.\$mount\(([A-Za-z0-9_]+)\)/g)].map((m) => m[1])
+  assert.deepEqual(mounts, ['MOUNT_CONTRIBUTION'], 'exactly one $mount call')
+  assert.match(client, /\.\.\.REMOTE_CONTRIBUTION\.descriptors/)
+  assert.match(client, /nvDesc\('refresh'\),\s*nvDesc\('status'\),/)
+})
+
+test('contract: the page is registered before and independently of the mount', () => {
+  const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const mountAt = client.indexOf('ctx.remote.$mount(MOUNT_CONTRIBUTION)')
+  const registerAt = client.indexOf("ctx.slots.inject('settings.section'")
+  assert.ok(registerAt > 0 && mountAt > 0, 'both steps must exist')
+  assert.ok(registerAt < mountAt, 'settings.section must register before the mount')
+  // A mount rejection must be swallowed, not returned from apply().
+  assert.match(client, /\.catch\(\(error\) => \{\s*console\.error\('\[opencodego-buddy\] Remote 挂载失败/)
+})
+
+test('contract: the host mounts the nvidia service beside opencode-go', () => {
+  const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  assert.match(source, /mountNvidia\(ctx, \{/)
+  assert.match(source, /const NVIDA_SERVICE_KEY = 'nvProbePanel'/)
+  assert.match(source, /const NVIDA_NAMESPACE = 'nvprobe'/)
+  // A failed NVIDIA mount must not take the opencode-go half down with it.
+  assert.match(source, /NVIDIA 探活面板未挂载/)
+})
+
+test('contract: the NVIDIA tab is only mounted while selected', () => {
+  const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  // Mounting it unconditionally would keep a hidden tab polling the host.
+  assert.match(client, /onNvidia \? h\(NvTab, \{ active: true \}\) : null/)
+  assert.match(client, /\{ id: 'nvidia', label: T\.tabNvidia \}/)
+})
+
+test('contract: the NVIDIA page shows latency, the point of the table', () => {
+  const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const host = readFileSync(new URL('../nvidia.js', import.meta.url), 'utf8')
+  assert.match(client, /T\.nvColMs/)
+  assert.match(client, /const nvMs = /)
+  // Sorting by usability then latency is what makes the table readable.
+  assert.match(host, /\.sort\(\(a, b\) => Number\(a\.kind !== 'ok'\) - Number\(b\.kind !== 'ok'\) \|\| a\.ms - b\.ms\)/)
+})
+
+test('contract: in-page copy is complete in both languages', () => {
+  const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const dictionary = (from, to) => {
+    const start = client.indexOf(from)
+    const end = client.indexOf(to, start)
+    assert.ok(start > 0 && end > start, `cannot isolate ${from}`)
+    return client.slice(start, end)
+  }
+  const zh = dictionary('const ZH = {', 'const EN = {')
+  const en = dictionary('const EN = {', '// ── UI language')
+  const keysOf = (text) => new Set([...text.matchAll(/^\s{6}([a-zA-Z][A-Za-z0-9]*):/gm)].map((m) => m[1]))
+  const zhKeys = keysOf(zh)
+  const enKeys = keysOf(en)
+  const used = new Set([...client.matchAll(/T\.([A-Za-z][A-Za-z0-9]*)/g)].map((m) => m[1]))
+  for (const key of used) {
+    assert.ok(zhKeys.has(key), `zh is missing "${key}"`)
+    assert.ok(enKeys.has(key), `en is missing "${key}"`)
+  }
+})
+
+test('contract: theme tokens used by the NVIDIA tab exist', () => {
+  const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const css = client.slice(client.indexOf('const css = `'), client.indexOf('const quotaCss = `'))
+  for (const ghost of [
+    '--dsw-alias-accent',
+    '--dsw-alias-success-foreground',
+    '--dsw-alias-warning-foreground',
+    '--dsw-alias-danger-foreground',
+    '--dsw-alias-border-accent',
+  ]) {
+    assert.ok(!css.includes(ghost), `css uses a token that does not exist: ${ghost}`)
+  }
+  const primary = css.slice(css.indexOf('.ogr-btn-primary{'), css.indexOf('.ogr-btn-primary{') + 260)
+  assert.match(primary, /--dsw-alias-label-on-color/)
+  assert.doesNotMatch(primary, /color:var\(--dsw-alias-bg-canvas\)/)
+})
+
+test('manifest: the NVIDIA host modules ship with the package', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  for (const file of ['index.js', 'client.js', 'methods.js', 'nv-methods.js', 'nvidia.js', 'typert.host.js', 'cordis.patch.yml', 'icon.svg']) {
+    assert.ok(pkg.files.includes(file), `files is missing ${file}`)
+  }
+  assert.ok(pkg.exports['./typert'] === './typert.host.js')
+  assert.ok(pkg.exports['./client'] === './client.js')
+})

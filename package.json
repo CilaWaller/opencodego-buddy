@@ -1,0 +1,46 @@
+{
+  "name": "opencodego-buddy",
+  "version": "1.9.2",
+  "private": true,
+  "description": "opencodego-buddy — 刷新 opencode-go 模型目录、探活 nvidia 模型目录，并把 x-opencode-session 会话头注入集成在同一面板中。",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./typert": "./typert.host.js",
+    "./client": "./client.js",
+    "./methods": "./methods.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "nvidia.js",
+    "typert.host.js",
+    "client.js",
+    "methods.js",
+    "nv-methods.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "assets",
+    "awesome-entry.yml",
+    "icon.svg"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}

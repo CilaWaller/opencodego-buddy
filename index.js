@@ -1,0 +1,1376 @@
+/**
+ * Host half of the opencode-go catalog refresh panel.
+ *
+ * Owns one service (`ogRefreshPanel`) exposed to the browser as the
+ * `ctx.remote.ogrefresh` namespace:
+ *
+ *   - resolve OPENCODE_GO_API_KEY through the credentials service,
+ *   - GET /zen/go/v1/models for the live subscription catalog,
+ *   - probe only the models that are new / due for a retry, dropping the
+ *     unusable ones and carrying over models that merely hit a transient error,
+ *   - write the surviving catalog into llm-pi-ai's `opencode-go` route through
+ *     `configEditor` (never by rewriting cordis.patch.yml), skipping the write
+ *     when the catalog did not change,
+ *   - keep a rolling, sequence-numbered log that the panel reads incrementally.
+ *
+ * Cache / negative-cache / schedule state is persisted to
+ * `~/.dsh/opencodego-buddy-state.json` so a restart neither loses the
+ * auto-refresh setting nor re-probes the whole catalog.
+ *
+ * The browser never fetches the relay directly: the key stays host-side.
+ */
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { METHODS } from './methods.js'
+import { NV_METHODS } from './nv-methods.js'
+import { mountNvidia } from './nvidia.js'
+
+const SERVICE_KEY = 'ogRefreshPanel'
+const NAMESPACE = 'ogrefresh'
+/** The NVIDIA half's own service key and Remote namespace, in this same package. */
+const NVIDA_SERVICE_KEY = 'nvProbePanel'
+const NVIDA_NAMESPACE = 'nvprobe'
+const BASE = 'https://opencode.ai/zen/go/v1'
+/** Undocumented but live quota endpoint used by the Console/CCMonitor. */
+const USAGE_URL = `${BASE}/usage`
+/** Host-side cache lifetime; the sidebar card polls every 60 seconds. */
+const USAGE_TTL_MS = 60_000
+const USAGE_RETRY_MS = 45_000
+/**
+ * DSH installs a process-wide undici dispatcher at launch. Against some
+ * relays it intermittently fails a fresh connection with
+ * `UND_ERR_CONNECT_TIMEOUT` (measured: ~2/6 attempts here), which surfaces to
+ * the panel as the bare text "fetch failed". A short retry with backoff turns
+ * that into a transparent success; the last error is still reported verbatim
+ * if every attempt fails, so a genuine outage remains visible.
+ */
+const USAGE_ATTEMPTS = 3
+const USAGE_ATTEMPT_TIMEOUT_MS = 12_000
+const USAGE_RETRY_DELAY_MS = 400
+const ROUTE = 'opencode-go'
+const PI_AI = '@deepseek-ai/dsh-llm-pi-ai'
+const SESSION_HEADER = 'x-opencode-session'
+/** Keep the UA in step with package.json across version bumps. */
+const PKG_VERSION = (() => {
+  try {
+    return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
+  } catch {
+    return '1.7.3'
+  }
+})()
+const USER_AGENT = `opencodego-buddy/${PKG_VERSION}`
+/**
+ * Wire protocol this endpoint speaks. llm-pi-ai resolves `api` per model from
+ * its installed catalog first; the subscription lists ids that catalog does not
+ * describe (brand-new releases), and such a model cannot inherit a protocol, so
+ * the route has to declare one. Every probe below talks Chat Completions, so
+ * that is the protocol the written catalog promises.
+ */
+const ROUTE_API = 'openai-completions'
+
+/** Probe tuning: a liveness check, not a benchmark. */
+const PROBE_CONCURRENCY = 6
+const PROBE_TIMEOUT_MS = 15_000
+const PROBE_GAP_MS = 120
+const PROBE_MAX_TOKENS = 8
+/**
+ * Relays disagree on the token-limit parameter name: current OpenAI-compatible
+ * models take `max_completion_tokens`, older ones only `max_tokens`. A 400 that
+ * complains about a parameter says nothing about the model itself, so the probe
+ * retries with the next spelling before that status may blacklist anything.
+ */
+const PROBE_TOKEN_PARAMS = ['max_completion_tokens', 'max_tokens']
+/** A 400 matching this is a parameter/spelling complaint, not a model verdict. */
+const PARAM_REJECTION_RE = /max_completion_tokens|max_tokens|unsupported (?:parameter|value|field)|unrecognized|unknown (?:parameter|field|argument)|invalid (?:parameter|param|field|argument)/i
+/** Trust a fingerprint-matching catalog this long before re-probing everything. */
+const CATALOG_TRUST_MS = 12 * 60 * 60 * 1000
+/** Negative-cache lifetimes: model-level refusal vs. transient failure. */
+const NEG_HARD_MS = 24 * 60 * 60 * 1000
+const NEG_SOFT_MS = 10 * 60 * 1000
+
+const LOG_MAX = 400
+const UUID_CACHE_MAX = 500
+/** Daily/weekly runs may start up to this many minutes late (sleep, long manual run). */
+const SCHEDULE_GRACE_MIN = 5
+const STATE_VERSION = 1
+
+/** Where schedule + catalog cache survive a restart. Override for tests. */
+const STATE_FILE = process.env.OPENCODEGO_BUDDY_STATE
+  || join(homedir(), '.dsh', 'opencodego-buddy-state.json')
+
+/**
+ * Models known to be refused from this region. This is only a *seed* for the
+ * negative cache: once the relay answers differently the cache entry is
+ * replaced, so the list can go stale without breaking anything.
+ */
+const SEED_BLOCKED = [
+  'beam-free',
+  'muse-spark-1.2-contributor',
+  'muse-spark-1.3-contributor',
+]
+
+export const inject = ['configEditor', 'credentials', 'timer']
+
+function now() {
+  return new Date().toISOString()
+}
+
+const WEEKDAY_CN = { 1: '一', 2: '二', 3: '三', 4: '四', 5: '五', 6: '六', 7: '日' }
+
+function isNonEmpty(v) {
+  return typeof v === 'string' && v.trim().length > 0
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function timeoutSignal(ms, extra) {
+  const timeout = AbortSignal.timeout(ms)
+  if (extra && typeof AbortSignal.any === 'function') return AbortSignal.any([timeout, extra])
+  return timeout
+}
+
+/**
+ * IPv4-preferring transport for the OpenCode relay, scoped to this plugin.
+ *
+ * Why: DSH installs a process-wide undici dispatcher at launch whose Agent
+ * does not enable Node's "Happy Eyeballs" (`autoSelectFamily`). `opencode.ai`
+ * resolves to both A and AAAA (Cloudflare) records, so a cold connection can
+ * stall on an unreachable IPv6 address until the ~10s connect timeout —
+ * surfacing as `UND_ERR_CONNECT_TIMEOUT` / "Request timed out". Changing the
+ * process-wide dispatcher would affect every plugin, so instead this module
+ * builds its own undici Agent with `autoSelectFamily` and uses `undici.fetch`
+ * for relay calls. The global dispatcher is never touched.
+ *
+ * Resolution: undici lives in DSH's own installation, anchored by
+ * `DSH_INSTALL_DIR` (set in the Host process). When it cannot be resolved —
+ * e.g. plain Node in the unit tests — this returns a fallback that uses the
+ * global `fetch`, where the retry logic in loadUsage still applies.
+ */
+function createRelayFetch() {
+  const anchor = process.env.DSH_INSTALL_DIR
+  if (anchor) {
+    let undici
+    try {
+      undici = createRequire(join(anchor, 'package.json'))('undici')
+    } catch {
+      // Not reachable from this anchor; fall back below.
+    }
+    if (undici && typeof undici.fetch === 'function' && typeof undici.Agent === 'function') {
+      const agent = new undici.Agent({
+        connect: { autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 1000 },
+      })
+      return {
+        fetch: (url, init) => undici.fetch(url, { ...init, dispatcher: agent }),
+        close: () => {
+          try {
+            agent.destroy()
+          } catch {
+            // already closed
+          }
+        },
+      }
+    }
+  }
+  return { fetch: (url, init) => fetch(url, init), close: () => {} }
+}
+
+// ── subscription usage ─────────────────────────────────────────────────────
+// GET /zen/go/v1/usage returns three rolling windows. The exact JSON shape is
+// not documented, so the reader below accepts the known percent/resetsAt
+// spellings and reports UNVERIFIED when nothing recognizable is present. All
+// percentages are normalized to "used" in 0..100; the UI derives remaining.
+const USAGE_WINDOWS = [
+  ['rolling', '滚动', ['rolling', 'fiveHour', 'five_hour', '5h']],
+  ['weekly', '每周', ['weekly', 'week']],
+  ['monthly', '每月', ['monthly', 'month']],
+]
+
+export function emptyWindows() {
+  return {
+    rolling: { found: false, label: '滚动', usedPercent: null, remainingPercent: null, resetsAt: null },
+    weekly: { found: false, label: '每周', usedPercent: null, remainingPercent: null, resetsAt: null },
+    monthly: { found: false, label: '每月', usedPercent: null, remainingPercent: null, resetsAt: null },
+  }
+}
+
+function firstOf(obj, keys) {
+  if (!obj || typeof obj !== 'object') return undefined
+  for (const key of keys) {
+    if (obj[key] !== undefined && obj[key] !== null) return obj[key]
+  }
+  return undefined
+}
+
+export function asPercent(value) {
+  // Number('') is 0; an empty field must read as "no data", not "0 used".
+  if (typeof value === 'string' && value.trim() === '') return null
+  const n = typeof value === 'string' ? Number(value.replace('%', '').trim()) : Number(value)
+  if (!Number.isFinite(n) || n < 0) return null
+  return Math.max(0, Math.min(100, n))
+}
+
+export function asResetTime(value) {
+  if (value === undefined || value === null || value === '') return null
+  let ms
+  if (typeof value === 'number' || /^\d+$/.test(String(value))) {
+    ms = Number(value)
+    // Seconds vs milliseconds: a plausible current epoch is ~1.7e9 in
+    // seconds and ~1.7e12 in milliseconds.
+    if (ms < 1e11) ms *= 1000
+  } else {
+    ms = Date.parse(String(value))
+  }
+  if (!Number.isFinite(ms) || ms <= 0) return null
+  try { return new Date(ms).toISOString() } catch { return null }
+}
+
+export function normalizeWindow(raw, label) {
+  const base = { found: false, label, usedPercent: null, remainingPercent: null, resetsAt: null }
+  if (raw === undefined || raw === null) return base
+  if (typeof raw !== 'object') {
+    const used = asPercent(raw)
+    return used === null ? base
+      : { found: true, label, usedPercent: used, remainingPercent: 100 - used, resetsAt: null }
+  }
+  let used = asPercent(firstOf(raw, ['percent', 'usedPercent', 'used_percentage', 'used_pct', 'usage']))
+  const remaining = asPercent(firstOf(raw, ['remainingPercent', 'remaining_percent', 'remaining', 'left']))
+  if (used === null && remaining !== null) used = 100 - remaining
+  if (used === null) {
+    // `ratio` is documented as a fraction (0..1); `used` is an absolute percent.
+    const ratio = asPercent(firstOf(raw, ['ratio']))
+    if (ratio !== null) used = ratio <= 1 ? ratio * 100 : ratio
+    else {
+      const absolute = asPercent(firstOf(raw, ['used']))
+      if (absolute !== null) used = absolute
+    }
+  }
+  const resetsAt = asResetTime(firstOf(raw, ['resetsAt', 'resetAt', 'resets_at', 'reset_at', 'reset', 'resetTime']))
+  if (used === null && resetsAt === null) return base
+  return {
+    found: true,
+    label,
+    usedPercent: used,
+    remainingPercent: used === null ? null : 100 - used,
+    resetsAt,
+  }
+}
+
+export function normalizeUsage(body) {
+  const root = body && typeof body === 'object' ? body : {}
+  const containers = [root.usage, root.data, root].filter((v) => v && typeof v === 'object')
+  const windows = emptyWindows()
+  let found = 0
+  for (const [key, label, aliases] of USAGE_WINDOWS) {
+    let raw
+    for (const container of containers) {
+      raw = firstOf(container, aliases)
+      if (raw !== undefined) break
+    }
+    // Some payloads use an array of windows keyed by a `type`/`name` field.
+    if (raw === undefined) {
+      for (const container of containers) {
+        if (!Array.isArray(container.windows)) continue
+        const hit = container.windows.find((w) => w && aliases.some((a) => String(w.type ?? w.name ?? w.window ?? '').toLowerCase() === a.toLowerCase()))
+        if (hit) { raw = hit; break }
+      }
+    }
+    windows[key] = normalizeWindow(raw, label)
+    if (windows[key].found) found += 1
+  }
+  return { state: found ? 'ok' : 'unverified', windows }
+}
+
+// ── x-opencode-session injection (from dsh-opencode-session) ─────────────
+// OpenCode's relay pins requests sharing one x-opencode-session value to the
+// same upstream, keeping the prompt cache warm. We inherit the original
+// plugin's config from the profile patch even after that plugin is disabled.
+// Default is `uuid`: equally cache-stable and it does not hand DSH's internal
+// session ids to a third-party relay.
+function resolveSessionConfig(editor) {
+  let providers = ['open', 'opencode', 'opencode-go']
+  let mode = 'uuid'
+  try {
+    if (editor && typeof editor.configuration === 'function') {
+      for (const { entry, inherited, override } of editor.configuration()) {
+        const opts = entry && entry.options
+        const name = String((opts && (opts.name ?? opts.id)) ?? '')
+        if (!name.includes('dsh-opencode-session') && !name.includes('opencode-go-session-header')) continue
+        const cfg = { ...(inherited ?? {}), ...(override ?? {}) }
+        if (Array.isArray(cfg.providers) && cfg.providers.length) providers = cfg.providers.map(String)
+        mode = cfg.mode === 'session-id' ? 'session-id' : 'uuid'
+        break
+      }
+    }
+  } catch {
+    // Fall back to defaults if the config editor is not available yet.
+  }
+  return { providers: new Set(providers), mode }
+}
+
+// ── schedule ───────────────────────────────────────────────────────────────
+
+export function sanitizeSchedule(input) {
+  const raw = input && typeof input === 'object' ? input : {}
+  const mode = ['daily', 'weekly', 'interval'].includes(raw.mode) ? raw.mode : 'daily'
+  const weekdays = Array.isArray(raw.weekdays)
+    ? raw.weekdays.map(Number).filter((n) => n >= 1 && n <= 7)
+    : [1]
+  const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(raw.time) ? raw.time : '09:00'
+  // `Number(null)` and `Number('')` are 0 rather than NaN, so an absent or blank
+  // interval would clamp to the 5-minute floor instead of the default.
+  const rawInterval = raw.intervalMin
+  const hasInterval = rawInterval !== null && rawInterval !== undefined && rawInterval !== ''
+  const intervalMin = hasInterval && Number.isFinite(Number(rawInterval))
+    ? Math.max(5, Math.min(1440, Math.round(Number(rawInterval))))
+    : 60
+  return {
+    enabled: raw.enabled === true,
+    mode,
+    weekdays: weekdays.length ? [...new Set(weekdays)].sort((a, b) => a - b) : [1],
+    time,
+    intervalMin,
+  }
+}
+
+function nextFixedFire(schedule, now, firedKey = '') {
+  const [hh, mm] = schedule.time.split(':').map(Number)
+  for (let offset = 0; offset <= 7; offset += 1) {
+    const d = new Date(now)
+    d.setDate(now.getDate() + offset)
+    d.setHours(hh, mm, 0, 0)
+    const day = d.getDay() === 0 ? 7 : d.getDay()
+    if (schedule.mode === 'weekly' && !schedule.weekdays.includes(day)) continue
+    if (d.getTime() <= now.getTime()) {
+      // The scheduler ticks every 30s, so the current minute still counts —
+      // unless this minute already fired (then the next slot is tomorrow).
+      const sameMinute = d.getFullYear() === now.getFullYear()
+        && d.getMonth() === now.getMonth()
+        && d.getDate() === now.getDate()
+        && d.getHours() === now.getHours()
+        && d.getMinutes() === now.getMinutes()
+      if (!sameMinute) continue
+      if (firedKey && `${d.toDateString()}|${schedule.time}` === firedKey) continue
+    }
+    return d
+  }
+  return null
+}
+
+/**
+ * Structured next-trigger descriptor for the panel.
+ *
+ * The host deliberately formats no user-facing time text: it returns the
+ * instant, and the browser renders it with its own locale (`kind` is `off` when
+ * the schedule is disabled and `soon` when the trigger is within a minute, so
+ * the client can use its own wording for both).
+ */
+export function nextFireInfo(schedule, lastFiredAt, nowMs = Date.now(), firedKey = '') {
+  if (!schedule.enabled) return { kind: 'off', at: null }
+  if (schedule.mode === 'interval') {
+    const interval = Math.max(1, Number(schedule.intervalMin) || 60) * 60_000
+    const base = Number(lastFiredAt) > 0 ? Number(lastFiredAt) : nowMs
+    let next = base + interval
+    if (next <= nowMs) next = base + Math.ceil((nowMs - base) / interval) * interval
+    return next - nowMs < 60_000
+      ? { kind: 'soon', at: new Date(next).toISOString() }
+      : { kind: 'at', at: new Date(next).toISOString() }
+  }
+  const target = nextFixedFire(schedule, new Date(nowMs), firedKey)
+  return { kind: 'at', at: target ? target.toISOString() : null }
+}
+
+// ── catalog planning ──────────────────────────────────────────────────────
+
+/** Classify a probe HTTP status into ok / hard (model-level) / soft / auth. */
+export function classifyStatus(status) {
+  if (status >= 200 && status < 300) return 'ok'
+  if (status === 401) return 'auth'
+  if (status === 400 || status === 403 || status === 404 || status === 410 || status === 422) return 'hard'
+  // 0 (network), 408, 409, 425, 429, 5xx: retry later, do not drop the model.
+  return 'soft'
+}
+
+/** Stable fingerprint over the advertised catalog (ids + the fields we write). */
+export function fingerprintModels(models) {
+  const payload = models.map((m) => {
+    const inputs = Array.isArray(m?.modalities?.input) ? m.modalities.input : []
+    return [m?.id, m?.name ?? '', inputs.join('+'), m?.limit?.context ?? '', m?.limit?.output ?? ''].join('|')
+  }).join('\n')
+  return createHash('sha256').update(payload).digest('hex')
+}
+
+/**
+ * Decide which advertised models need a probe.
+ *
+ * - `force`: probe everything (manual refresh), including long-term-blocked ids.
+ * - fingerprint match + cache younger than `trustMs`: reuse known-usable ids
+ *   and probe only ids the cache has never explained.
+ * - otherwise: probe everything except ids with an active negative entry.
+ *
+ * Models carried over from the previous catalog are returned separately so a
+ * transient failure never silently shrinks the catalog.
+ */
+export function planCatalog({
+  advertisedIds = [],
+  negatives = {},
+  prevUsable = [],
+  force = false,
+  cacheAt = 0,
+  cacheFingerprint = '',
+  fingerprint = '',
+  now = Date.now(),
+  trustMs = CATALOG_TRUST_MS,
+} = {}) {
+  const all = []
+  const seen = new Set()
+  for (const id of advertisedIds) {
+    if (!isNonEmpty(id)) continue
+    const value = String(id)
+    if (seen.has(value)) continue
+    seen.add(value)
+    all.push(value)
+  }
+  const entryOf = (id) => (negatives && typeof negatives === 'object' ? negatives[id] : undefined)
+  const active = (id) => {
+    const entry = entryOf(id)
+    return !!entry && Number(entry.until) > now
+  }
+  const hardActive = (id) => {
+    const entry = entryOf(id)
+    return !!entry && entry.hard === true && Number(entry.until) > now
+  }
+  const previous = new Set(prevUsable.filter(isNonEmpty))
+  const trusted = !force
+    && cacheAt > 0
+    && fingerprint !== ''
+    && cacheFingerprint === fingerprint
+    && now - cacheAt < trustMs
+
+  const carry = all.filter((id) => previous.has(id) && !hardActive(id))
+  const probe = []
+  const skipped = []
+
+  for (const id of all) {
+    if (!force && hardActive(id)) {
+      skipped.push({ id, reason: '长期不可用（负缓存）' })
+      continue
+    }
+    if (!force && active(id)) {
+      skipped.push({ id, reason: '近期失败（负缓存）' })
+      continue
+    }
+    if (trusted && previous.has(id)) continue
+    probe.push(id)
+  }
+
+  return { probe, carry, skipped, trusted }
+}
+
+/** Build a model entry from one /models record. */
+export function toModel(m) {
+  const inputs = Array.isArray(m?.modalities?.input) ? m.modalities.input : []
+  const input = ['text']
+  if (inputs.some((v) => String(v).startsWith('image'))) input.push('image')
+  const context = m?.limit?.context
+  const output = m?.limit?.output
+  const rawName = m?.name
+  const model = {
+    id: typeof m?.id === 'string' ? m.id : String(m?.id ?? ''),
+    name: typeof rawName === 'string' && rawName.trim() ? rawName : String(m?.id ?? ''),
+    input,
+  }
+  // llm-pi-ai refuses a capacity that is present but not a positive integer,
+  // and falls back to the route default when the key is absent — so an
+  // unpublished limit must be omitted rather than written as null.
+  if (Number.isInteger(context) && context > 0) model.contextWindow = context
+  if (Number.isInteger(output) && output > 0) model.maxTokens = output
+  return model
+}
+
+function modelSignature(list) {
+  return (Array.isArray(list) ? list : []).map((m) => {
+    if (typeof m === 'string') return `s:${m}`
+    if (!m || typeof m !== 'object') return ''
+    return [
+      m.id,
+      m.name ?? '',
+      Array.isArray(m.input) ? m.input.join('+') : '',
+      m.contextWindow ?? '',
+      m.maxTokens ?? '',
+    ].join('|')
+  }).join('\n')
+}
+
+// ── persisted state ───────────────────────────────────────────────────────
+
+/** Upper bounds for state read back from disk: a corrupt or foreign file must not grow unbounded. */
+const STATE_MAX_BYTES = 1_000_000
+const STATE_MAX_NEGATIVES = 200
+const STATE_MAX_USABLE_IDS = 500
+
+function readPersistedState() {
+  try {
+    const text = readFileSync(STATE_FILE, 'utf8')
+    if (text.length > STATE_MAX_BYTES) return null
+    const parsed = JSON.parse(text)
+    if (!parsed || typeof parsed !== 'object') return null
+    // A state file written by an incompatible release is ignored rather than
+    // half-trusted: the defaults it would silently override are worse.
+    if (Number(parsed.v) !== STATE_VERSION) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+export function sanitizeNegatives(input, nowMs = Date.now()) {
+  const out = {}
+  if (!input || typeof input !== 'object') return out
+  let kept = 0
+  for (const [id, value] of Object.entries(input)) {
+    if (kept >= STATE_MAX_NEGATIVES) break
+    if (!isNonEmpty(id) || !value || typeof value !== 'object') continue
+    const until = Number(value.until)
+    if (!Number.isFinite(until) || until <= nowMs) continue
+    out[id] = {
+      hard: value.hard === true,
+      until,
+      status: Number(value.status) || 0,
+      reason: typeof value.reason === 'string' ? value.reason.slice(0, 160) : '',
+    }
+    kept += 1
+  }
+  return out
+}
+
+function pruneNegatives(input, nowMs = Date.now()) {
+  return sanitizeNegatives(input, nowMs)
+}
+
+export function apply(ctx) {
+  const editor = ctx.configEditor
+  const credentials = ctx.credentials
+
+  // Relay calls use this plugin's IPv4-preferring transport; dispose it with
+  // the fiber so no connection pool outlives a reload.
+  const relay = createRelayFetch()
+  ctx.effect(() => () => relay.close())
+
+  const persisted = readPersistedState()
+
+  // State owned by this plugin instance. Logs are capped so a long session
+  // cannot grow without bound; `seq` lets the panel fetch only the delta.
+  let logs = []
+  let logSeq = 0
+  let logEpoch = 0
+  let running = false
+  let progress = null
+  let lastResult = null
+  let activeAbort = null
+  let persistTimer = null
+  let persistBroken = false
+  let disposed = false
+
+  let schedule = sanitizeSchedule(persisted?.schedule)
+  // Sidebar entry toggle (like other plugins' "侧边栏入口"): when off, the
+  // quota status light is not rendered in the sidebar footer at all, so it never
+  // stacks with sibling footer actions. The Settings block still shows it.
+  let sidebarEnabled = persisted?.sidebar !== false
+  let lastFiredKey = typeof persisted?.lastFiredKey === 'string' ? persisted.lastFiredKey : ''
+  let lastFiredAt = Number(persisted?.lastFiredAt) > 0 ? Number(persisted.lastFiredAt) : 0
+  let catalogCache = persisted?.catalog && typeof persisted.catalog === 'object'
+      && Array.isArray(persisted.catalog.usableIds)
+    ? {
+        fingerprint: String(persisted.catalog.fingerprint ?? ''),
+        usableIds: persisted.catalog.usableIds.filter(isNonEmpty).slice(0, STATE_MAX_USABLE_IDS),
+        at: Number(persisted.catalog.at) > 0 ? Number(persisted.catalog.at) : 0,
+      }
+    : null
+  let negatives = sanitizeNegatives(persisted?.negatives, Date.now())
+
+  // Seed known region-blocked ids so the first refresh does not waste probes.
+  // The seed is a one-time bootstrap: re-applying it on every start would keep
+  // pushing the 24h expiry forward, so a model the relay later serves could
+  // never recover without a forced refresh.
+  let seededAt = Number(persisted?.seededAt) > 0 ? Number(persisted.seededAt) : 0
+  if (seededAt === 0) {
+    const at = Date.now()
+    for (const id of SEED_BLOCKED) {
+      if (negatives[id] && Number(negatives[id].until) > at) continue
+      negatives[id] = {
+        hard: true,
+        until: at + NEG_HARD_MS,
+        status: 403,
+        reason: '地区限制（内置名单）',
+      }
+    }
+    seededAt = at
+  }
+
+  // Interval mode must wait a full interval after enable/restart, not fire on
+  // the first tick; arm the timer now when there is no previous firing time.
+  if (schedule.enabled && schedule.mode === 'interval' && lastFiredAt === 0) {
+    lastFiredAt = Date.now()
+  }
+
+  function persistNow() {
+    if (persistBroken) return
+    try {
+      const dir = dirname(STATE_FILE)
+      mkdirSync(dir, { recursive: true })
+      const body = JSON.stringify({
+        v: STATE_VERSION,
+        schedule,
+        lastFiredKey,
+        lastFiredAt,
+        seededAt,
+        sidebar: sidebarEnabled,
+        catalog: catalogCache,
+        negatives: pruneNegatives(negatives, Date.now()),
+      })
+      const tmp = `${STATE_FILE}.tmp`
+      writeFileSync(tmp, body, 'utf8')
+      renameSync(tmp, STATE_FILE)
+    } catch (error) {
+      persistBroken = true
+      pushLog('warn', `状态持久化不可用（${STATE_FILE}）：${error?.message ?? error}`)
+    }
+  }
+
+  function schedulePersist() {
+    if (persistBroken || persistTimer || disposed) return
+    persistTimer = setTimeout(() => {
+      persistTimer = null
+      persistNow()
+    }, 400)
+  }
+
+  function pushLog(level, message) {
+    logSeq += 1
+    logs.push({ seq: logSeq, at: now(), level, message: String(message) })
+    if (logs.length > LOG_MAX) logs = logs.slice(-LOG_MAX)
+  }
+
+  async function resolveKey() {
+    if (credentials && typeof credentials.resolve === 'function') {
+      const hit = await credentials.resolve('OPENCODE_GO_API_KEY')
+      const value = hit && (hit.value ?? hit)
+      if (isNonEmpty(value)) return value.trim()
+    }
+    throw new Error('未找到 OPENCODE_GO_API_KEY 凭证')
+  }
+
+  // Subscription usage snapshot, cached host-side so the sidebar card cannot
+  // hammer the relay. Errors retry sooner than successful reads.
+  let usageSnapshot = { state: 'idle', at: null, error: null, windows: emptyWindows() }
+  let usageFetchedAt = 0
+  let usageInFlight = null
+
+  /** One usage HTTP attempt; throws on network failure so callers can retry. */
+  async function fetchUsageOnce(key) {
+    const res = await relay.fetch(USAGE_URL, {
+      headers: {
+        authorization: `Bearer ${key}`,
+        accept: 'application/json',
+        'user-agent': USER_AGENT,
+      },
+      signal: AbortSignal.timeout(USAGE_ATTEMPT_TIMEOUT_MS),
+    })
+    if (res.status === 401 || res.status === 403) {
+      return {
+        state: 'expired', at: now(), error: `鉴权失败（HTTP ${res.status}），请检查 OPENCODE_GO_API_KEY`,
+        windows: emptyWindows(),
+      }
+    }
+    if (!res.ok) return { state: 'error', at: now(), error: `HTTP ${res.status}`, windows: emptyWindows() }
+    const text = await res.text()
+    let body
+    try { body = JSON.parse(text) } catch { throw new Error('响应不是有效 JSON') }
+    return { ...normalizeUsage(body), at: now(), error: null }
+  }
+
+  /**
+   * Fetch and normalize the subscription usage snapshot.
+   *
+   * Transport failures are retried a few times because the launch-time
+   * dispatcher can drop an occasional fresh connection to the relay; HTTP
+   * responses (including 401) are final and never retried.
+   */
+  async function loadUsage(force = false) {
+    const ttl = usageSnapshot.state === 'ok' ? USAGE_TTL_MS : USAGE_RETRY_MS
+    if (!force && usageFetchedAt && Date.now() - usageFetchedAt < ttl) return usageSnapshot
+    if (usageInFlight) return usageInFlight
+    usageInFlight = (async () => {
+      let next
+      try {
+        const key = await resolveKey()
+        let lastError
+        for (let attempt = 0; attempt < USAGE_ATTEMPTS; attempt += 1) {
+          if (attempt > 0) await sleep(USAGE_RETRY_DELAY_MS * attempt)
+          try {
+            next = await fetchUsageOnce(key)
+            break
+          } catch (error) {
+            lastError = error
+          }
+        }
+        if (!next) {
+          const cause = lastError && lastError.cause
+          const detail = cause && (cause.code || cause.message)
+          next = {
+            state: 'error', at: now(),
+            error: detail && detail !== 'fetch failed'
+              ? `网络请求失败：${detail}（已重试 ${USAGE_ATTEMPTS} 次）`
+              : `网络请求失败：${lastError && lastError.message ? lastError.message : String(lastError)}（已重试 ${USAGE_ATTEMPTS} 次）`,
+            windows: emptyWindows(),
+          }
+        }
+      } catch (error) {
+        next = {
+          state: 'error', at: now(),
+          error: error && error.message ? error.message : String(error),
+          windows: emptyWindows(),
+        }
+      } finally {
+        usageFetchedAt = Date.now()
+        usageSnapshot = next
+        usageInFlight = null
+      }
+      return usageSnapshot
+    })()
+    return usageInFlight
+  }
+
+  /** Locate the llm-pi-ai entry and its current effective config. */
+  function findRouteEntry() {
+    if (!editor || typeof editor.configuration !== 'function') {
+      throw new Error('configEditor 不可用，无法写入模型目录')
+    }
+    // configuration() yields Loader Entry objects: identity lives on
+    // entry.options.{id,name}, NOT on entry itself.
+    const seen = []
+    let piAiWithoutRoute = null
+    for (const { entry, inherited, override } of editor.configuration()) {
+      const opts = entry && entry.options
+      const name = opts && (opts.name ?? opts.id)
+      seen.push(name ? String(name) : '(unnamed)')
+      if (!name || !(name === PI_AI || String(name).includes('dsh-llm-pi-ai'))) continue
+      const current = { ...(inherited ?? {}), ...(override ?? {}) }
+      const providers = current.providers && typeof current.providers === 'object' ? current.providers : {}
+      // Prefer the entry that actually carries the route; another pi-ai entry
+      // without it must not shadow the one that does.
+      if (providers[ROUTE] && typeof providers[ROUTE] === 'object') {
+        return { entry, route: providers[ROUTE], providers }
+      }
+      if (!piAiWithoutRoute) piAiWithoutRoute = entry
+    }
+    if (piAiWithoutRoute) {
+      throw new Error('llm-pi-ai 已找到，但缺少 opencode-go 路由配置；请先在 cordis.patch.yml 中配置该路由')
+    }
+    throw new Error(`找不到 llm-pi-ai 插件；已扫描：${seen.slice(0, 12).join(', ')}`)
+  }
+
+  /** The model the agent currently defaults to on this route, when one is set. */
+  function currentDefaultModel() {
+    try {
+      // Read through the owning service instead of matching config-entry names:
+      // the selection may come from a volatile settings layer, not the patch.
+      const svc = typeof ctx.get === 'function' ? ctx.get('agentDefaultModel') : undefined
+      const selected = typeof svc?.currentSelection === 'function' ? svc.currentSelection() : null
+      if (!selected || String(selected.provider ?? '') !== ROUTE || !isNonEmpty(selected.model)) return null
+      return String(selected.model)
+    } catch {
+      // A missing default-model service only costs us the warning below.
+    }
+    return null
+  }
+
+  /** One probe attempt with an explicit token-limit parameter name. */
+  async function probeOnce(key, session, id, signal, tokenParam) {
+    try {
+      const res = await relay.fetch(`${BASE}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${key}`,
+          'x-opencode-session': session,
+          'user-agent': USER_AGENT,
+        },
+        body: JSON.stringify({
+          model: id,
+          messages: [{ role: 'user', content: 'ping' }],
+          stream: false,
+          [tokenParam]: PROBE_MAX_TOKENS,
+        }),
+        signal,
+      })
+      const text = await res.text()
+      if (res.ok) return { id, status: res.status, kind: 'ok', note: '' }
+      let note = ''
+      try {
+        const j = JSON.parse(text)
+        note = `${j?.error?.type ?? ''}: ${j?.error?.message ?? ''}`.trim().slice(0, 160)
+      } catch {
+        note = text.replace(/\s+/g, ' ').slice(0, 120)
+      }
+      return { id, status: res.status, kind: classifyStatus(res.status), note }
+    } catch (error) {
+      return { id, status: 0, kind: 'soft', note: `请求失败 ${error?.message ?? error}` }
+    }
+  }
+
+  /**
+   * Probe one model with a minimal, relay-compatible request.
+   *
+   * A 400 that names a parameter (typically the `max_completion_tokens` vs
+   * `max_tokens` split) is retried with the other spelling; if every spelling is
+   * still rejected on parameter grounds the failure stays `soft`, because a
+   * request-shape complaint is not evidence that the model is unusable.
+   */
+  async function probe(key, session, id, signal) {
+    let result = await probeOnce(key, session, id, signal, PROBE_TOKEN_PARAMS[0])
+    if (result.status !== 400 || !PARAM_REJECTION_RE.test(result.note)) return result
+    for (const tokenParam of PROBE_TOKEN_PARAMS.slice(1)) {
+      result = await probeOnce(key, session, id, signal, tokenParam)
+      if (result.kind === 'ok') return result
+      if (result.status !== 400 || !PARAM_REJECTION_RE.test(result.note)) return result
+    }
+    return { ...result, kind: 'soft', note: `${result.note}（参数不被接受，稍后重试）` }
+  }
+
+  async function runRefresh(trigger, options = {}) {
+    const force = options.force === true
+    if (running) {
+      pushLog('warn', '已有刷新任务在运行，忽略本次触发')
+      return lastResult
+    }
+    running = true
+    const abortController = new AbortController()
+    activeAbort = abortController
+    const started = Date.now()
+    pushLog('info', `刷新开始（${trigger}${force ? '，强制全量' : ''}）`)
+
+    try {
+      const key = await resolveKey()
+      pushLog('info', '已读取 OPENCODE_GO_API_KEY')
+
+      const res = await relay.fetch(`${BASE}/models`, {
+        headers: {
+          authorization: `Bearer ${key}`,
+          accept: 'application/json',
+          'user-agent': USER_AGENT,
+        },
+        signal: timeoutSignal(45_000, abortController.signal),
+      })
+      if (!res.ok) throw new Error(`GET /models 返回 ${res.status}`)
+      const body = await res.json()
+      if (!Array.isArray(body.data)) throw new Error('/models 响应缺少 data 数组')
+      const advertised = body.data.filter((m) => m && isNonEmpty(m.id))
+      const ids = [...new Set(advertised.map((m) => String(m.id)))]
+      pushLog('info', `订阅列表：${advertised.length} 个模型`)
+
+      const fingerprint = fingerprintModels(advertised)
+      const plannedAt = Date.now()
+      const plan = planCatalog({
+        advertisedIds: ids,
+        negatives,
+        prevUsable: catalogCache?.usableIds ?? [],
+        force,
+        cacheAt: catalogCache?.at ?? 0,
+        cacheFingerprint: catalogCache?.fingerprint ?? '',
+        fingerprint,
+        now: plannedAt,
+      })
+
+      for (const skipped of plan.skipped) {
+        pushLog('info', `跳过 ${skipped.id}（${skipped.reason}）`)
+      }
+      pushLog('info', `复用 ${plan.carry.length} 个，待探活 ${plan.probe.length} 个${plan.trusted ? '（目录未变化）' : ''}`)
+
+      const queue = plan.probe
+      const total = queue.length
+      progress = { phase: total > 0 ? 'probing' : 'writing', done: 0, total }
+      if (total > 0) {
+        pushLog('info', `开始探活 ${total} 个模型（${PROBE_CONCURRENCY} 并发，${PROBE_TIMEOUT_MS / 1000}s 超时）…`)
+      }
+
+      const session = `dsh-ogrefresh-${Date.now().toString(36)}`
+      const results = []
+      let cursor = 0
+      let done = 0
+      const workers = Math.min(PROBE_CONCURRENCY, Math.max(1, total))
+      await Promise.all(Array.from({ length: workers }, async () => {
+        for (;;) {
+          if (abortController.signal.aborted) return
+          const index = cursor
+          cursor += 1
+          if (index >= queue.length) return
+          const id = queue[index]
+          const r = await probe(key, session, id, timeoutSignal(PROBE_TIMEOUT_MS, abortController.signal))
+          results.push(r)
+          done += 1
+          progress = { phase: 'probing', done, total }
+          if (r.kind === 'ok') {
+            pushLog('info', `[${done}/${total}] ✓ ${id}`)
+          } else {
+            const kind = r.status === 0 ? '网络异常' : `HTTP ${r.status}`
+            pushLog('warn', `[${done}/${total}] ✗ ${id}（${kind}）：${r.note || '无说明'}`)
+          }
+          if (PROBE_GAP_MS > 0) await sleep(PROBE_GAP_MS)
+        }
+      }))
+
+      if (abortController.signal.aborted) throw new Error('刷新已取消')
+      if (results.some((r) => r.status === 401)) {
+        throw new Error('鉴权失败（HTTP 401），本次结果未写入，原有目录保持不变')
+      }
+
+      const completedAt = Date.now()
+      const nextNegatives = { ...negatives }
+      const usable = new Set(plan.carry)
+      for (const r of results) {
+        if (r.kind === 'ok') {
+          usable.add(r.id)
+          delete nextNegatives[r.id]
+          continue
+        }
+        if (r.kind === 'hard') {
+          usable.delete(r.id)
+          nextNegatives[r.id] = {
+            hard: true,
+            until: completedAt + NEG_HARD_MS,
+            status: r.status,
+            reason: r.note || `HTTP ${r.status}`,
+          }
+        } else if (r.kind === 'soft') {
+          // Keep a carried-over model: a 429/timeout says nothing about the
+          // model being gone, only that this probe could not confirm it.
+          nextNegatives[r.id] = {
+            hard: false,
+            until: completedAt + NEG_SOFT_MS,
+            status: r.status,
+            reason: r.note || (r.status ? `HTTP ${r.status}` : '网络异常'),
+          }
+        }
+      }
+      const pruned = pruneNegatives(nextNegatives, completedAt)
+      const usableIds = ids.filter((id) => usable.has(id)
+        && !(pruned[id] && pruned[id].hard && pruned[id].until > completedAt))
+
+      progress = { phase: 'writing', done: total, total }
+      pushLog('info', `探活完成：可用 ${usableIds.length}，排除 ${ids.length - usableIds.length}，正在核对配置…`)
+
+      const { entry, route } = findRouteEntry()
+      const existingModels = Array.isArray(route.models) ? route.models : []
+      const oldIds = new Set(existingModels
+        .map((m) => (typeof m === 'string' ? m : m && m.id))
+        .filter(isNonEmpty))
+      const newIds = new Set(usableIds)
+      const added = usableIds.filter((x) => !oldIds.has(x))
+      const removed = [...oldIds].filter((x) => !newIds.has(x))
+
+      // The catalog is replaced wholesale, so a default model the probes could
+      // not reach disappears from the selector. Say so before the list is gone.
+      const preferred = currentDefaultModel()
+      if (preferred && !newIds.has(preferred)) {
+        pushLog('warn', `当前默认模型 ${preferred} 不在本次可用列表中，刷新后请到模型选择器改选`)
+      }
+
+      const byId = new Map(advertised.map((m) => [String(m.id), m]))
+      const models = usableIds
+        .map((id) => toModel(byId.get(id)))
+        .filter((m) => isNonEmpty(m.id))
+      if (models.length === 0) throw new Error('没有可用模型，拒绝写入空目录')
+
+      // The route is a subscription gateway, not an installed pi-ai provider:
+      // ids the catalog has never seen cannot inherit its protocol or endpoint,
+      // so the route declares both once. An existing value wins, so a manual
+      // choice in cordis.patch.yml survives a refresh.
+      const api = isNonEmpty(route.api) ? route.api : ROUTE_API
+      const baseURL = isNonEmpty(route.baseURL) ? route.baseURL : BASE
+      const changed = !isNonEmpty(route.api)
+        || !isNonEmpty(route.baseURL)
+        || modelSignature(existingModels) !== modelSignature(models)
+
+      if (changed) {
+        // `current` is the row's raw config while `inherited` is what other
+        // layers compose in; the write replaces the row's whole config, so the
+        // two must be merged or a route that lives in an inherited layer would
+        // take the rest of that layer's providers with it.
+        await editor.edit(entry, (current, inherited) => {
+          const base = {
+            ...(inherited && typeof inherited === 'object' ? inherited : {}),
+            ...(current && typeof current === 'object' ? current : {}),
+          }
+          const mergedProviders = {
+            ...(inherited && typeof inherited.providers === 'object' ? inherited.providers : {}),
+            ...(base.providers && typeof base.providers === 'object' ? base.providers : {}),
+          }
+          const currentRoute = mergedProviders[ROUTE] && typeof mergedProviders[ROUTE] === 'object'
+            ? mergedProviders[ROUTE]
+            : {}
+          return {
+            ...base,
+            providers: {
+              ...mergedProviders,
+              [ROUTE]: { ...currentRoute, api, baseURL, models },
+            },
+          }
+        })
+        pushLog('info', `已写入 ${models.length} 个模型到 opencode-go 路由（api=${api}，baseURL=${baseURL}，经 configEditor）`)
+      } else {
+        pushLog('info', `目录无变化（${models.length} 个模型），跳过配置写入`)
+      }
+
+      catalogCache = { fingerprint, usableIds, at: completedAt }
+      negatives = pruned
+
+      lastFiredAt = Date.now()
+      lastResult = {
+        ok: true,
+        trigger,
+        at: now(),
+        elapsedMs: Date.now() - started,
+        total: advertised.length,
+        count: models.length,
+        added,
+        removed,
+        changed,
+        probed: total,
+        reused: plan.carry.length,
+        skipped: plan.skipped.length,
+        models: models.map((m) => ({ id: m.id, name: m.name })),
+      }
+      pushLog('info', `刷新完成：${models.length} 个模型，探活 ${total} 个，用时 ${lastResult.elapsedMs} ms`)
+      return lastResult
+    } catch (error) {
+      const message = abortController.signal.aborted
+        ? '刷新已取消'
+        : (error && error.message ? error.message : String(error))
+      pushLog('error', `刷新失败：${message}`)
+      lastResult = { ok: false, trigger, at: now(), error: message, elapsedMs: Date.now() - started }
+      return lastResult
+    } finally {
+      running = false
+      progress = null
+      activeAbort = null
+      schedulePersist()
+    }
+  }
+
+  /** Remember an entry in an insertion-ordered Map, evicting the oldest. */
+  function remember(map, key, value, cap) {
+    map.set(key, value)
+    while (map.size > cap) {
+      const oldest = map.keys().next().value
+      if (oldest === undefined) break
+      map.delete(oldest)
+    }
+  }
+
+  // ── x-opencode-session injection ────────────────────────────────────────
+  // Declared before the service object: status() reports these bindings, and a
+  // reader that runs early must never hit their temporal dead zone.
+  const sessionCfg = resolveSessionConfig(editor)
+  const uuidBySession = new Map()
+  const sessionStats = {
+    hits: 0, lastAt: null, lastProvider: null, lastModel: null, lastHeader: null,
+  }
+
+  /**
+   * What the panel is allowed to show for the injected header value.
+   *
+   * In `uuid` mode the value is a random UUID minted by this plugin — it is not
+   * a DSH identifier, so showing it in full is safe and useful (the user can
+   * confirm relay cache affinity). In `session-id` mode the value IS DSH's
+   * internal session id, which must never be sent back to the browser; show a
+   * truncated, clearly-marked form instead.
+   */
+  function displayHeader(value) {
+    if (!value) return ''
+    if (sessionCfg.mode !== 'uuid') return `${String(value).slice(0, 8)}…（内部 ID 已隐藏）`
+    return String(value)
+  }
+
+  /**
+   * The header belongs to the OpenCode relay, not to every provider that shares
+   * a name with the defaults. A request that exposes its baseURL must point at
+   * the relay; one that does not (older pi-ai builds) keeps the provider match.
+   */
+  function isRelayRequest(request) {
+    if (!sessionCfg.providers.has(String(request.provider ?? ''))) return false
+    const baseURL = typeof request.baseURL === 'string' ? request.baseURL.trim() : ''
+    if (!baseURL) return true
+    return /(^|\/\/|\.)opencode\.ai(\/|$)/i.test(baseURL)
+  }
+
+  // pi-ai exposes a synchronous, request-scoped header seam. Using it avoids
+  // patching globalThis.fetch and keeps the header on every retry/replay call.
+  //
+  // The relay now *requires* the header: a request without it is rejected with
+  // HTTP 400 `MissingSessionID`. So a relay call never leaves without a value —
+  // when the request carries no sessionId (title generation, a replay, or an
+  // older pi-ai build), one stable value per plugin instance stands in. It buys
+  // no prompt-cache locality for those calls, but it keeps them routable.
+  const fallbackSession = randomUUID()
+
+  ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
+    if (!request || typeof request !== 'object') return next()
+    if (!isRelayRequest(request)) return next()
+    if (!headers || typeof headers.set !== 'function') return next()
+
+    const sessionId = request.sessionId
+    let value
+    if (sessionId === undefined || sessionId === null) {
+      value = fallbackSession
+    } else if (sessionCfg.mode === 'uuid') {
+      const key = String(sessionId)
+      value = uuidBySession.get(key)
+      if (value === undefined) {
+        value = randomUUID()
+        remember(uuidBySession, key, value, UUID_CACHE_MAX)
+      } else {
+        // Touch the entry so an active session is not evicted by new ones.
+        uuidBySession.delete(key)
+        uuidBySession.set(key, value)
+      }
+    } else {
+      value = String(sessionId)
+    }
+    if (!value) return next()
+
+    sessionStats.hits += 1
+    sessionStats.lastAt = now()
+    sessionStats.lastProvider = String(request.provider)
+    sessionStats.lastModel = String(request.model ?? '')
+    sessionStats.lastHeader = displayHeader(value)
+    headers.set(SESSION_HEADER, value)
+    return next()
+  })
+
+  const service = {
+    /** Start a refresh in the background; poll status() for progress. */
+    refresh(force) {
+      if (running) return { started: false, reason: 'running', at: now() }
+      void runRefresh('手动', { force: force === true })
+      return { started: true, at: now() }
+    },
+
+    /** Incremental progress/log snapshot for the live log panel. */
+    status(cursor = 0, epoch = 0) {
+      const cursorNum = Number.isFinite(Number(cursor)) ? Math.max(0, Number(cursor)) : 0
+      const epochNum = Number.isFinite(Number(epoch)) ? Number(epoch) : 0
+      const sameEpoch = epochNum === logEpoch
+      const list = sameEpoch ? logs.filter((entry) => entry.seq > cursorNum) : logs.slice()
+      return {
+        running,
+        progress: progress ? { ...progress } : null,
+        logs: list,
+        logSeq,
+        logEpoch,
+        logReset: !sameEpoch,
+        lastResult,
+        schedule: { ...schedule, nextFire: nextFireInfo(schedule, lastFiredAt, Date.now(), lastFiredKey) },
+        prefs: { sidebar: sidebarEnabled },
+        session: {
+          providers: [...sessionCfg.providers],
+          mode: sessionCfg.mode,
+          hits: sessionStats.hits,
+          lastAt: sessionStats.lastAt,
+          lastProvider: sessionStats.lastProvider,
+          lastModel: sessionStats.lastModel,
+          headerName: SESSION_HEADER,
+          lastHeader: sessionStats.lastHeader,
+        },
+      }
+    },
+
+    /** Cancel the running refresh, if any. */
+    abort() {
+      if (!running || !activeAbort) return { aborted: false, at: now() }
+      try {
+        activeAbort.abort()
+      } catch {
+        // Already settled; the run's own finally block clears the state.
+        return { aborted: false, at: now() }
+      }
+      pushLog('warn', '收到取消请求，正在中止刷新…')
+      return { aborted: true, at: now() }
+    },
+
+    /** Update the auto-refresh schedule. Returns the normalized value. */
+    setSchedule(next) {
+      const prev = schedule
+      schedule = sanitizeSchedule(next)
+      const timingChanged = prev.mode !== schedule.mode
+        || prev.time !== schedule.time
+        || prev.intervalMin !== schedule.intervalMin
+        || JSON.stringify(prev.weekdays) !== JSON.stringify(schedule.weekdays)
+      const enabledNow = !prev.enabled && schedule.enabled
+
+      if (schedule.mode === 'interval') {
+        // Arm from "now" whenever the cadence changes or the switch turns on;
+        // the first automatic run happens one full interval later.
+        if (timingChanged || enabledNow || prev.mode !== 'interval' || lastFiredAt === 0) {
+          lastFiredAt = Date.now()
+        }
+      } else if (timingChanged || enabledNow) {
+        // If the target minute already passed today, do not "catch up" on a
+        // schedule the user just set — the next run is tomorrow.
+        const today = new Date()
+        const [targetHour, targetMinute] = schedule.time.split(':').map(Number)
+        const minutesNow = today.getHours() * 60 + today.getMinutes()
+        const passed = minutesNow > targetHour * 60 + targetMinute
+        lastFiredKey = passed ? `${today.toDateString()}|${schedule.time}` : ''
+      }
+
+      const desc = schedule.mode === 'interval'
+        ? `每 ${schedule.intervalMin} 分钟`
+        : `${schedule.mode === 'daily' ? '每天' : `每周 ${schedule.weekdays.map((d) => WEEKDAY_CN[d]).join('、')}`} ${schedule.time}`
+      pushLog('info', `自动刷新设置已更新：${schedule.enabled ? '开启' : '关闭'}，${desc}`)
+      schedulePersist()
+      return { ...schedule, nextFire: nextFireInfo(schedule, lastFiredAt, Date.now(), lastFiredKey) }
+    },
+
+    /** Empty the log panel (bumps the epoch so clients drop their buffer). */
+    clearLogs() {
+      logs = []
+      logEpoch += 1
+      return { ok: true }
+    },
+
+    /** Toggle the sidebar quota entry. Returns the effective preference. */
+    setSidebar(enabled) {
+      sidebarEnabled = enabled !== false
+      pushLog('info', `侧栏额度入口已${sidebarEnabled ? '开启' : '关闭'}`)
+      schedulePersist()
+      return { sidebar: sidebarEnabled }
+    },
+
+    /** Subscription quota snapshot for the sidebar card. */
+    async usage() {
+      return loadUsage(false)
+    },
+
+    /** Force a fresh quota fetch (bypasses the host cache). */
+    async refreshUsage() {
+      return loadUsage(true)
+    },
+  }
+
+  // ── x-opencode-session injection (listener registered above) ────────────
+
+  // Binding read by the typert gateway: service must be the receiver itself.
+  Object.defineProperty(service, 'typertRemote', {
+    value: Object.freeze({ service, serviceKey: SERVICE_KEY, namespace: NAMESPACE }),
+    enumerable: true,
+  })
+
+  const provide = typeof ctx.provide === 'function'
+    ? ctx.provide.bind(ctx)
+    : ctx.reflect.provide.bind(ctx.reflect)
+  provide(SERVICE_KEY, service)
+
+  // Guard against the method table and the service drifting apart.
+  const missing = METHODS.filter((m) => typeof service[m.method] !== 'function')
+  if (missing.length > 0) {
+    pushLog('error', `Remote 方法未实现：${missing.map((m) => m.method).join(', ')}`)
+  }
+
+  // ── NVIDIA probe panel (second Remote namespace) ───────────────────────
+  // Mounted from the same package so both routes share one settings card, one
+  // install, and one transport, while keeping separate services, caches, and
+  // log streams. A failed mount is reported here rather than thrown: the
+  // opencode-go half must keep working when NVIDIA's route is unconfigured.
+  try {
+    const mounted = mountNvidia(ctx, {
+      relay,
+      version: PKG_VERSION,
+      namespace: NVIDA_NAMESPACE,
+      serviceKey: NVIDA_SERVICE_KEY,
+    })
+    if (mounted && Array.isArray(mounted.missing) && mounted.missing.length > 0) {
+      pushLog('error', `NVIDIA 探活方法未实现：${mounted.missing.join(', ')}`)
+    }
+  } catch (error) {
+    pushLog('warn', `NVIDIA 探活面板未挂载：${error?.message ?? error}`)
+  }
+
+  // Schedule check every 30 seconds, using the timer service when present.
+  const tick = () => {
+    if (!schedule.enabled || running) return
+    // A successful refresh less than two minutes ago already satisfies any
+    // schedule slot; do not immediately run a second one.
+    if (lastResult && lastResult.ok) {
+      const lastAt = Date.parse(lastResult.at)
+      if (Number.isFinite(lastAt) && Date.now() - lastAt < 120_000) return
+    }
+    const d = new Date()
+    let due = false
+
+    if (schedule.mode === 'interval') {
+      // Interval mode: fire when intervalMin has elapsed since the last trigger.
+      if (lastFiredAt === 0) {
+        lastFiredAt = Date.now()
+        schedulePersist()
+        return
+      }
+      if (Date.now() - lastFiredAt >= schedule.intervalMin * 60_000) due = true
+    } else {
+      // Daily / weekly: fire at the configured minute, with a short catch-up
+      // window so a sleep or a long manual refresh does not skip the day.
+      const [targetHour, targetMinute] = schedule.time.split(':').map(Number)
+      const minutesNow = d.getHours() * 60 + d.getMinutes()
+      const dueAfter = minutesNow - (targetHour * 60 + targetMinute)
+      if (dueAfter < 0 || dueAfter > SCHEDULE_GRACE_MIN) return
+      const key = `${d.toDateString()}|${schedule.time}`
+      if (key === lastFiredKey) return
+      if (schedule.mode === 'weekly') {
+        const day = d.getDay() === 0 ? 7 : d.getDay()
+        if (!schedule.weekdays.includes(day)) return
+      }
+      lastFiredKey = key
+      due = true
+    }
+
+    if (!due) return
+    lastFiredAt = Date.now()
+    schedulePersist()
+    void runRefresh(schedule.mode === 'interval' ? `定时·每${schedule.intervalMin}分钟` : '定时', { force: false })
+  }
+
+  function disposeHandle(handle) {
+    if (typeof handle === 'function') return handle
+    if (handle && typeof handle === 'object') {
+      for (const key of ['dispose', 'stop', 'cancel']) {
+        if (typeof handle[key] === 'function') return () => handle[key]()
+      }
+      if (typeof handle[Symbol.dispose] === 'function') return () => handle[Symbol.dispose]()
+    }
+    if (handle !== undefined && handle !== null) return () => clearInterval(handle)
+    return () => {}
+  }
+
+  const timer = ctx.timer
+  const handle = timer && typeof timer.interval === 'function'
+    ? timer.interval(tick, 30_000)
+    : setInterval(tick, 30_000)
+  const stopTick = disposeHandle(handle)
+
+  ctx.effect(() => () => {
+    disposed = true
+    stopTick()
+    if (persistTimer) clearTimeout(persistTimer)
+    if (activeAbort) {
+      try { activeAbort.abort() } catch { /* already settled */ }
+    }
+    persistNow()
+  })
+}
+
+export default { name: 'opencodego-buddy', inject, apply }

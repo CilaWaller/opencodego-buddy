@@ -1,0 +1,12 @@
+# Local state written by the plugin at runtime — never commit a probe result
+# or a credential-bearing file.
+opencodego-buddy-state.json
+nvidia-buddy-state.json
+*.state.json
+
+# Build / packaging leftovers
+*.bak
+*.tmp
+node_modules/
+.pkgtmp/
+.scratch/

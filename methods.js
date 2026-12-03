@@ -1,0 +1,35 @@
+/**
+ * Single source of truth for the Remote method surface.
+ *
+ * Imported by:
+ *   - `typert.host.js` (builds the host Typert manifest),
+ *   - `index.js` (asserts the service implements everything declared here),
+ *   - `client.js` keeps its own descriptor list (it must not import host files)
+ *     but validates the mounted API against the same method names at startup.
+ *
+ * Adding a method here and implementing it on the service is enough for the
+ * host half; the client adds one `desc()` line and the runtime check will
+ * report any drift instead of leaking a silent 404.
+ */
+
+export const METHODS = [
+  { method: 'refresh', params: [{ name: 'force', type: 'boolean' }], result: 'RefreshResult' },
+  { method: 'abort', params: [], result: 'AbortResult' },
+  {
+    method: 'status',
+    params: [
+      { name: 'cursor', type: 'number' },
+      { name: 'epoch', type: 'number' },
+    ],
+    result: 'StatusResult',
+  },
+  { method: 'setSchedule', params: [{ name: 'next', type: 'Schedule' }], result: 'Schedule' },
+  { method: 'setSidebar', params: [{ name: 'enabled', type: 'boolean' }], result: 'SidebarPref' },
+  { method: 'clearLogs', params: [], result: 'ClearResult' },
+  { method: 'usage', params: [], result: 'UsageResult' },
+  { method: 'refreshUsage', params: [], result: 'UsageResult' },
+]
+
+export const METHOD_NAMES = METHODS.map((m) => m.method)
+
+export default METHODS
