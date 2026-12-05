@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   安装 / 卸载 opencodego-buddy（DSH desktop profile）v1.9.2。
 
@@ -60,7 +60,8 @@ function Invoke-PnpmInstall {
 $mutatorSource = @'
 const fs = require('fs')
 const [pkgPath, mode, name] = process.argv.slice(2)
-const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
+const raw = fs.readFileSync(pkgPath, 'utf8').replace(/^\uFEFF/, '')
+const pkg = JSON.parse(raw)
 if (mode === 'install') {
   pkg.dependencies = pkg.dependencies || {}
   pkg.dependencies[name] = 'file:./.profile-src/' + name
