@@ -11,11 +11,14 @@
  *   - write the surviving catalog into llm-pi-ai's `opencode-go` route through
  *     `configEditor` (never by rewriting cordis.patch.yml), skipping the write
  *     when the catalog did not change,
- *   - keep a rolling, sequence-numbered log that the panel reads incrementally.
+ *   - keep a rolling, sequence-numbered log that the panel reads incrementally,
+ *   - count the requests that actually went through either route in a local
+ *     usage ledger (see `usage-ledger.js`) for the usage page.
  *
  * Cache / negative-cache / schedule state is persisted to
  * `~/.dsh/opencodego-buddy-state.json` so a restart neither loses the
- * auto-refresh setting nor re-probes the whole catalog.
+ * auto-refresh setting nor re-probes the whole catalog. The usage ledger has
+ * its own file so a large sample ring can never slow a config write.
  *
  * The browser never fetches the relay directly: the key stays host-side.
  */
@@ -26,7 +29,8 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { METHODS } from './methods.js'
 import { NV_METHODS } from './nv-methods.js'
-import { mountNvidia } from './nvidia.js'
+import { mountNvidia, NV_ROUTE } from './nvidia.js'
+import { createUsageLedger } from './usage-ledger.js'
 
 const SERVICE_KEY = 'ogRefreshPanel'
 const NAMESPACE = 'ogrefresh'
@@ -100,6 +104,13 @@ const STATE_VERSION = 1
 /** Where schedule + catalog cache survive a restart. Override for tests. */
 const STATE_FILE = process.env.OPENCODEGO_BUDDY_STATE
   || join(homedir(), '.dsh', 'opencodego-buddy-state.json')
+/**
+ * The usage ledger's own file, separate from the schedule state: it is
+ * rewritten on every completed model call, and a config write must never wait
+ * behind a sample ring.
+ */
+const USAGE_FILE = process.env.OPENCODEGO_BUDDY_USAGE_FILE
+  || join(homedir(), '.dsh', 'opencodego-buddy-usage.json')
 
 /**
  * Models known to be refused from this region. This is only a *seed* for the
@@ -1153,6 +1164,70 @@ export function apply(ctx) {
     return next()
   })
 
+  // ── usage ledger ────────────────────────────────────────────────────────
+  // The `llm/stream` waterfall wraps every streaming model call, so it is the
+  // one place where both routes' real traffic is visible. Wrapping the
+  // iterable costs nothing: the provider already sends a usage frame, and the
+  // chunk arrivals *are* the clock. Probes never arrive here — they go out
+  // over the relay's own fetch — so the ledger holds conversation traffic and
+  // nothing synthetic.
+  const usageLedger = createUsageLedger({ file: USAGE_FILE })
+  const watchedRoutes = new Set([ROUTE, NV_ROUTE])
+
+  ctx.on('llm/stream', (options, next) => {
+    if (!options || typeof options !== 'object') return next()
+    const provider = String(options.provider ?? '')
+    const model = String(options.model ?? '')
+    if (!watchedRoutes.has(provider) || !model) return next()
+
+    const started = Date.now()
+    let firstAt = 0
+    let lastAt = 0
+    let usage = null
+    let ok = true
+
+    let source
+    try {
+      source = next()
+    } catch (error) {
+      ok = false
+      throw error
+    }
+    if (!source || typeof source[Symbol.asyncIterator] !== 'function') return source
+
+    return (async function* recorded() {
+      try {
+        for await (const chunk of source) {
+          const at = Date.now()
+          if (firstAt === 0) firstAt = at
+          lastAt = at
+          if (chunk && chunk.type === 'usage') usage = chunk.usage ?? null
+          yield chunk
+        }
+      } catch (error) {
+        ok = false
+        throw error
+      } finally {
+        // Runs on a normal end, a thrown error, and an early `return()` from a
+        // consumer that stopped the turn — tokens were spent either way.
+        const endedAt = lastAt > 0 ? lastAt : Date.now()
+        usageLedger.record({
+          at: started,
+          provider,
+          model,
+          ok,
+          input: usage?.inputTokens ?? 0,
+          output: usage?.outputTokens ?? 0,
+          reasoning: usage?.reasoningTokens ?? 0,
+          cacheRead: usage?.cacheReadTokens ?? 0,
+          ttftMs: firstAt > 0 ? firstAt - started : undefined,
+          decodeMs: firstAt > 0 && endedAt > firstAt ? endedAt - firstAt : 0,
+          decodeTokens: usage?.outputTokens ?? 0,
+        })
+      }
+    })()
+  })
+
   const service = {
     /** Start a refresh in the background; poll status() for progress. */
     refresh(force) {
@@ -1260,6 +1335,15 @@ export function apply(ctx) {
     /** Force a fresh quota fetch (bypasses the host cache). */
     async refreshUsage() {
       return loadUsage(true)
+    },
+
+    /**
+     * Local usage ledger: the requests this machine sent through either route,
+     * with per-model speed history. Deliberately not mixed with `usage()`,
+     * which is the subscription's own three-window balance.
+     */
+    ledger() {
+      return usageLedger.snapshot()
     },
   }
 
@@ -1369,6 +1453,7 @@ export function apply(ctx) {
     if (activeAbort) {
       try { activeAbort.abort() } catch { /* already settled */ }
     }
+    usageLedger.dispose()
     persistNow()
   })
 }

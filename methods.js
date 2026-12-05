@@ -28,6 +28,8 @@ export const METHODS = [
   { method: 'clearLogs', params: [], result: 'ClearResult' },
   { method: 'usage', params: [], result: 'UsageResult' },
   { method: 'refreshUsage', params: [], result: 'UsageResult' },
+  /** Local usage ledger for the usage page (real traffic through both routes). */
+  { method: 'ledger', params: [], result: 'UsageLedger' },
 ]
 
 export const METHOD_NAMES = METHODS.map((m) => m.method)

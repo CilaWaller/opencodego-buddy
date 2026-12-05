@@ -1,6 +1,6 @@
 {
   "name": "opencodego-buddy",
-  "version": "1.9.2",
+  "version": "1.10.1",
   "private": true,
   "description": "opencodego-buddy — 刷新 opencode-go 模型目录、探活 nvidia 模型目录，并把 x-opencode-session 会话头注入集成在同一面板中。",
   "type": "module",
@@ -16,6 +16,7 @@
   "files": [
     "index.js",
     "nvidia.js",
+    "usage-ledger.js",
     "typert.host.js",
     "client.js",
     "methods.js",

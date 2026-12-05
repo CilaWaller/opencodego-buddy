@@ -1,17 +1,22 @@
 /**
  * Client half of the opencode-go refresh panel.
  *
- * Registers one Settings section (`settings.section`) with a two-column
- * layout, reachable under Settings > Catalog refresh:
+ * Registers one Settings section (`settings.section`) with a four-tab card
+ * under Settings > Catalog refresh:
  *
- *   - left: manual refresh (force), auto-refresh switch, interval, daily/weekly,
- *           weekday picker and time;
- *   - right: a rolling log fed by incremental `status(cursor, epoch)` calls,
- *           plus the last refresh's model list with timestamps.
+ *   1. Log      — the rolling refresh log, last result, and the three
+ *                 subscription windows underneath it;
+ *   2. NVIDIA   — one-button probe, with the measured decode rate beside
+ *                 the latency of each model;
+ *   3. Refresh  — the auto-refresh schedule, the sidebar entry switch, and a
+ *                 compact session-header block;
+ *   4. Usage    — local usage of both routes: route cards, today's numbers,
+ *                 a month calendar, and the per-model speed table.
  *
- * All refresh work lives in the host service `ctx.get('remote.ogrefresh')`;
- * this module only renders and drives it. Polling is 300ms while a refresh is
- * running and 3s when idle, so an open settings page is not a background load.
+ * All work lives in the host services `ctx.get('remote.ogrefresh')` and
+ * `ctx.get('remote.nvprobe')`; this module only renders and drives them.
+ * Polling is 300ms while a refresh runs and 3s-5s when idle, so an open
+ * settings page is not a background load, and a hidden tab polls nothing.
  */
 window.__ModuleLoader__.load({
   id: 'opencodego-buddy',
@@ -25,6 +30,9 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'og-refresh'
     const NS = 'ogrefresh'
     const NV_NS = 'nvprobe'
+    /** Route names the host ledger keys its rows by (see index.js). */
+    const ROUTE_OG = 'opencode-go'
+    const NV_ROUTE = 'nvidia'
     const LOG_MAX = 400
     // Matches the host-side 60s cache; polling faster only repeats same data.
     const QUOTA_POLL_MS = 60_000
@@ -138,6 +146,52 @@ window.__ModuleLoader__.load({
       nvLastRun: (at, elapsed) => `${at} · 用时 ${elapsed}`,
       nvRouteUnavailable: '未找到 nvidia 路由，请先在 cordis.patch.yml 中配置',
       nvEmpty: '还没有探活结果',
+      nvColSpeed: '测速',
+      nvSpeedTip: '历史实测解码速度（token/秒）的加权均值，来自这两个路由的真实对话；没有可用样本时显示 —。',
+      // ── usage page ──────────────────────────────────────────────────────
+      tabUsage: '用量',
+      usageSubtitle: '两个路由的真实对话用量与实测速度',
+      usageTitle: '本机用量',
+      usageRange: (today, all) => `今日 ${today} 次 · 累计 ${all} 次`,
+      usageRouteTitle: '按路由',
+      usageStatTokens: '今日 token',
+      usageStatIn: (n) => `输入 ${n}`,
+      usageStatThink: (n) => `思考 ${n}`,
+      usageStatRequests: '今日请求',
+      usageStatTtft: '首帧均值',
+      usageStatTps: '解码速度',
+      usageNone: '—',
+      usageEmpty: '还没有记录：用任一路由的模型聊一句，这里就会开始累计。',
+      usageUnavailable: '用量数据暂不可用：宿主没有应答用量账本（ledger）接口。通常是宿主与界面版本不一致——完全退出并重启 DSH 后恢复。',
+      usageScope: '只统计本机经 opencode-go 与 nvidia 两个路由发出的真实对话；探活请求不计入，也不等于订阅余额（三个时间窗口见「日志」页）。',
+      // ── usage chart ─────────────────────────────────────────────────────
+      usageChartTitle: '用量',
+      usageChartHour: '时',
+      usageChartDay: '天',
+      usageChartWeek: '周',
+      usageChartRangeHour: (day) => `${day} · 逐小时`,
+      usageChartRangeDay: '近 14 天 · 每日',
+      usageChartRangeWeek: '近 8 周 · 每周',
+      usageChartHint: '柱子是按该时段的 token 总量；悬停看具体数值与两条路由的拆分。',
+      usageModelTitle: '按模型',
+      usageColModel: '模型',
+      usageColRoute: '路由',
+      usageColCalls: '请求',
+      usageColTokens: 'token',
+      usageColTtft: '首帧',
+      usageColTps: 'tok/s',
+      usageColFail: '失败',
+      usageTpsNone: '暂无实测',
+      usageTipInput: '输入',
+      usageTipOutput: '输出',
+      usageTipThink: '思考',
+      usageTipCalls: '请求',
+      usageTipTps: '速度',
+      usageTipTtft: '首帧',
+      usageTipFail: '失败',
+      usageRouteOg: 'OpenCode Go',
+      usageRouteNv: 'NVIDIA',
+      quotaSectionTitle: '订阅余额',
     }
 
     const EN = {
@@ -247,6 +301,52 @@ window.__ModuleLoader__.load({
       nvLastRun: (at, elapsed) => `${at} · ${elapsed}`,
       nvRouteUnavailable: 'No nvidia route found — configure it in cordis.patch.yml first',
       nvEmpty: 'No probe results yet',
+      nvColSpeed: 'Speed',
+      nvSpeedTip: 'Weighted historical decode rate (tok/s) from real conversation on either route; shown as — when no usable sample exists.',
+      // ── usage page ──────────────────────────────────────────────────────
+      tabUsage: 'Usage',
+      usageSubtitle: 'Real conversation usage and measured speed on both routes',
+      usageTitle: 'Local usage',
+      usageRange: (today, all) => `${today} today · ${all} all time`,
+      usageRouteTitle: 'By route',
+      usageStatTokens: 'Tokens today',
+      usageStatIn: (n) => `in ${n}`,
+      usageStatThink: (n) => `thinking ${n}`,
+      usageStatRequests: 'Requests today',
+      usageStatTtft: 'First token',
+      usageStatTps: 'Decode rate',
+      usageNone: '—',
+      usageEmpty: 'Nothing recorded yet: send one message through either route and it starts counting.',
+      usageUnavailable: 'Usage data is unavailable for now: the host did not answer the ledger interface. That usually means the host and the page are different versions — fully quit and restart DSH.',
+      usageScope: 'Counts only real conversation sent through the opencode-go and nvidia routes on this machine. Probe requests are excluded, and this is not the subscription balance (the three time windows live on the Log page).',
+      // ── usage chart ─────────────────────────────────────────────────────
+      usageChartTitle: 'Usage',
+      usageChartHour: 'Hour',
+      usageChartDay: 'Day',
+      usageChartWeek: 'Week',
+      usageChartRangeHour: (day) => `${day} · by hour`,
+      usageChartRangeDay: 'Last 14 days · per day',
+      usageChartRangeWeek: 'Last 8 weeks · per week',
+      usageChartHint: 'Each bar is that period\u2019s token total; hover for the exact figure and the split per route.',
+      usageModelTitle: 'By model',
+      usageColModel: 'Model',
+      usageColRoute: 'Route',
+      usageColCalls: 'Calls',
+      usageColTokens: 'Tokens',
+      usageColTtft: 'TTFT',
+      usageColTps: 'tok/s',
+      usageColFail: 'Failed',
+      usageTpsNone: 'no sample',
+      usageTipInput: 'Input',
+      usageTipOutput: 'Output',
+      usageTipThink: 'Thinking',
+      usageTipCalls: 'Requests',
+      usageTipTps: 'Rate',
+      usageTipTtft: 'TTFT',
+      usageTipFail: 'Failed',
+      usageRouteOg: 'OpenCode Go',
+      usageRouteNv: 'NVIDIA',
+      quotaSectionTitle: 'Subscription balance',
     }
 
     // ── UI language ──────────────────────────────────────────────────────
@@ -306,6 +406,7 @@ window.__ModuleLoader__.load({
         desc('clearLogs'),
         desc('usage'),
         desc('refreshUsage'),
+        desc('ledger'),
       ],
     }
 
@@ -399,6 +500,15 @@ window.__ModuleLoader__.load({
     }
 
     const quotaTone = (pct) => !Number.isFinite(pct) ? 'none' : pct < 20 ? 'bad' : pct < 50 ? 'warn' : 'ok'
+
+    /** True when two flat id→value maps hold the same entries. */
+    const sameKeys = (a, b) => {
+      if (a === b) return true
+      const ka = Object.keys(a || {})
+      const kb = Object.keys(b || {})
+      if (ka.length !== kb.length) return false
+      return ka.every((k) => a[k] === b[k])
+    }
 
     // Countdown text for a window's next reset, recomputed on each render.
     const quotaUntil = (iso) => {
@@ -552,15 +662,16 @@ window.__ModuleLoader__.load({
 /* Column widths are explicit on every column: with only some widths set, a
    fixed-layout table can starve the auto column, which is what left the model
    id at ~170px while the mostly-empty detail column held ~200px. The model id
-   is the field the reader scans, so it gets the majority share. */
-.ogr-nvTable th:nth-child(1){width:56%}
+   is the field the reader scans, so it takes everything the three short
+   columns leave; latency and the measured rate are pure numbers. */
+.ogr-nvTable th:nth-child(1){width:auto}
 /* 84px fits the widest verdict badge in either language: Chinese "不可用"
    needs ~65px, English "Offline" needs ~75px (11px text + the badge's 8px
    padding each side + this cell's 8px). A clipped badge is worse than a
-   slightly narrower model column. */
+   narrower model column. */
 .ogr-nvTable th:nth-child(2){width:84px}
-.ogr-nvTable th:nth-child(3){width:80px}
-.ogr-nvTable th:nth-child(4){width:19%}
+.ogr-nvTable th:nth-child(3){width:60px}
+.ogr-nvTable th:nth-child(4){width:64px}
 /* One line, ellipsis, full id on hover (the cell carries a title). */
 .ogr-nvId{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ogr-nvIdTag{margin-left:6px;font-family:inherit;font-size:10px;line-height:14px;color:var(--dsw-alias-label-tertiary);border:.5px solid var(--dsw-alias-border-l2);border-radius:999px;padding:0 5px;vertical-align:1px}
@@ -568,12 +679,81 @@ window.__ModuleLoader__.load({
 .ogr-nvNum{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary)}
 .ogr-nvTable tr[data-kind='ok'] .ogr-nvNum{font-weight:600}
 .ogr-nvTable tr[data-kind='dead'] td{opacity:.62}
-.ogr-nvNote{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary)}
+/* The measured rate is history, not this run's verdict: it reads quieter
+   than the latency beside it and never carries a tone of its own. */
+.ogr-nvRate{color:var(--dsw-alias-label-tertiary)}
+.ogr-nvTable tr[data-kind='ok'] .ogr-nvRate{color:var(--dsw-alias-label-primary)}
 .ogr-nvEmpty{padding:26px 8px;text-align:center;color:var(--dsw-alias-label-tertiary);font-size:12px}
+/* ── usage page: route cards, stat grid, calendar heat, model table ───────
+   The look is deliberately its own rather than a copy of the CodeArts page:
+   route cards carry the "both routes" answer first, the calendar tints with
+   the theme's brand colour at five strengths instead of a fixed green ramp
+   (so it follows light/dark), and numbers stay tabular throughout. */
+.ogr-sec{margin-top:16px}
+.ogr-secHead{justify-content:space-between;align-items:baseline;gap:12px;display:flex}
+.ogr-secLabel{color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:500}
+.ogr-count{color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;flex:none;font-size:12px}
+.ogr-routes{grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin-top:10px;display:grid}
+.ogr-route{border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2);padding:10px 12px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.ogr-route[data-empty='1']{opacity:.72}
+.ogr-routeName{color:var(--dsw-alias-label-primary);font-size:13px;font-weight:600;line-height:18px}
+.ogr-routeVal{color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums;font-size:20px;font-weight:600;line-height:26px;letter-spacing:-.01em}
+.ogr-routeSub{color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;font-size:11px;line-height:16px}
+.ogr-statGrid{grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:8px;margin-top:10px;display:grid}
+.ogr-statCard{border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);flex-direction:column;gap:1px;padding:8px 10px;display:flex;min-width:0}
+.ogr-statLabel{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}
+.ogr-statValue{color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums;font-size:15px;line-height:20px}
+.ogr-statSub{color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;font-size:11px;line-height:16px}
+/* ── usage chart: three ranges, vertical bars ─────────────────────────────
+   A bar chart rather than a calendar: the question is "how much, over what
+   span", and a bar answers it by height, which reads faster than a tint.
+   Bars are pure divs so the page stays dependency-free. */
+.ogr-seg{gap:2px;padding:2px;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-2);display:inline-flex}
+.ogr-segBtn{appearance:none;font-family:inherit;cursor:pointer;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-secondary);padding:3px 10px;font-size:11px;font-weight:500;line-height:16px;white-space:nowrap}
+.ogr-segBtn:hover{color:var(--dsw-alias-label-primary)}
+.ogr-segBtn[data-active='1']{background:var(--dsw-alias-bg-canvas);color:var(--dsw-alias-label-primary);box-shadow:0 1px 2px var(--dsw-alias-border-l2)}
+.ogr-chart{height:132px;margin-top:10px;display:flex;align-items:flex-end;gap:3px}
+.ogr-chartCol{flex:1 1 0;min-width:0;height:100%;display:flex;flex-direction:column;justify-content:flex-end;gap:4px;cursor:default}
+/* The track keeps an empty bar visible as a baseline rather than nothing. */
+.ogr-chartTrack{flex:1 1 auto;min-height:0;display:flex;align-items:flex-end;border-radius:3px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent)}
+.ogr-chartFill{background:color-mix(in srgb,var(--og-accent) 82%,var(--dsw-alias-bg-layer-2));border-radius:3px 3px 0 0;width:100%;min-height:2px;transition:height .16s ease-out}
+.ogr-chartCol:hover .ogr-chartFill{background:var(--og-accent)}
+.ogr-chartCol[data-zero='1'] .ogr-chartFill{background:0 0;min-height:0}
+.ogr-chartLabel{color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;text-align:center;font-size:10px;line-height:14px;white-space:nowrap;overflow:hidden}
+.ogr-chartCol[data-peak='1'] .ogr-chartLabel{color:var(--dsw-alias-label-primary);font-weight:600}
+.ogr-tip{z-index:40;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-3);min-width:180px;max-width:260px;color:var(--dsw-alias-label-secondary);text-align:left;font-variant-numeric:tabular-nums;pointer-events:none;padding:8px 10px;font-size:12px;line-height:1.9;position:fixed;box-shadow:0 10px 28px #00000073}
+.ogr-tipName{max-width:240px;color:var(--dsw-alias-label-primary);text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.ogr-tipSep{background:var(--dsw-alias-border-l2);height:1px;margin:4px 0}
+.ogr-tipRow{justify-content:space-between;gap:24px;display:flex}
+.ogr-tipRow span:last-child{color:var(--dsw-alias-label-primary);font-weight:600}
+.ogr-uWrap{box-sizing:border-box;max-height:420px;overflow:auto;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);margin-top:10px}
+.ogr-uTable{table-layout:fixed;box-sizing:border-box;width:100%;border-collapse:collapse;font-size:12px}
+.ogr-uTable th{position:sticky;top:0;z-index:1;text-align:left;font-weight:600;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2);border-bottom:.5px solid var(--dsw-alias-border-l2);padding:7px 8px;white-space:nowrap}
+.ogr-uTable td{border-bottom:.5px solid var(--dsw-alias-border-l2);padding:7px 8px;color:var(--dsw-alias-label-secondary);vertical-align:middle;overflow:hidden}
+.ogr-uTable tr:last-child td{border-bottom:0}
+/* Every column is sized explicitly, and the model column takes the largest
+   share: it is the field the reader scans. With only some widths set, a fixed
+   table can starve the auto column — the failure mode that once left a model
+   id at ~170px while a near-empty detail column held ~200px. */
+.ogr-uTable th:nth-child(1){width:46%}
+.ogr-uTable th:nth-child(2){width:15%}
+.ogr-uTable th:nth-child(3){width:8%}
+.ogr-uTable th:nth-child(4){width:10%}
+.ogr-uTable th:nth-child(5){width:8%}
+.ogr-uTable th:nth-child(6){width:7%}
+.ogr-uTable th:nth-child(7){width:6%}
+.ogr-num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary)}
+.ogr-uName{color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:700px){
-  .ogr-nvTable th:nth-child(1){width:48%}
-  .ogr-nvTable th:nth-child(3){width:72px}
-  .ogr-nvTable th:nth-child(4){width:22%}
+  .ogr-uTable th:nth-child(1){width:40%}
+  .ogr-uTable th:nth-child(2){width:22%}
+  .ogr-uTable th:nth-child(3),.ogr-uTable th:nth-child(4),.ogr-uTable th:nth-child(5),.ogr-uTable th:nth-child(6),.ogr-uTable th:nth-child(7){width:7%}
+}
+@media(max-width:700px){
+  /* The id keeps its auto share; only the two numeric columns tighten. */
+  .ogr-nvTable th:nth-child(2){width:80px}
+  .ogr-nvTable th:nth-child(3){width:58px}
+  .ogr-nvTable th:nth-child(4){width:62px}
 }
 @media(max-width:700px){.ogr-head{flex-direction:column}.ogr-headActions{width:100%}.ogr-log{height:280px}}
 `
@@ -720,16 +900,6 @@ window.__ModuleLoader__.load({
       }, paths[name] || paths.activity)
     }
 
-    function SectionHeading({ icon, title, subtitle }) {
-      return h('div', { className: 'ogr-card-heading' },
-        h('span', { className: 'ogr-card-symbol' }, h(Icon, { name: icon, size: 16 })),
-        h('div', null,
-          h('h2', { className: 'ogr-title' }, title),
-          subtitle ? h('p', { className: 'ogr-sub' }, subtitle) : null,
-        ),
-      )
-    }
-
     function SwitchControl({ value, onChange, disabled, label, onText, offText }) {
       return h('span', { className: 'ogr-switch-group' },
         h('span', { className: 'ogr-switch-copy' }, value ? onText : offText),
@@ -829,24 +999,16 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function QuotaBlock() {
+    /**
+     * The three subscription windows as balance cards.
+     *
+     * No longer a tab of its own: the balance is context for the log printed
+     * above it, not a destination. The sidebar switch deliberately did not
+     * travel with it — that control belongs with the refresh settings.
+     */
+    function QuotaCards() {
       useLocaleTick()
       const data = useQuota(true)
-      const sidebarOn = useSidebarPref()
-      const [saving, setSaving] = useState(false)
-      const toggleSidebar = async () => {
-        if (saving) return
-        const next = !sidebarOn
-        setSaving(true)
-        setSidebarPref(next) // optimistic; reverted below on failure
-        try {
-          unwrap(await apiOf().setSidebar(next), 'setSidebar')
-        } catch {
-          setSidebarPref(sidebarOn)
-        } finally {
-          setSaving(false)
-        }
-      }
       // CodeArts-style balance cards: one big number per window plus a thin bar.
       const windows = ['rolling', 'weekly', 'monthly'].map((key) => {
         const w = (data && data.windows && data.windows[key]) || {}
@@ -868,22 +1030,52 @@ window.__ModuleLoader__.load({
           ),
         )
       })
-      return h('div', null,
-        h('div', { className: 'ogr-entry' },
-          h('div', { className: 'ogr-row' },
-            h('span', { className: 'ogr-label' }, T.sidebarEntry),
-            h('span', { className: 'ogr-switch-group' },
-              h('span', { className: 'ogr-switch-copy' }, sidebarOn ? T.sidebarOn : T.sidebarOff),
-              h('button', {
-                className: 'ogr-switch', 'data-on': sidebarOn ? '1' : '0',
-                role: 'switch', 'aria-checked': sidebarOn, 'aria-label': T.sidebarEntry,
-                disabled: saving, onClick: toggleSidebar,
-              }, h('span', { className: 'ogr-switch-thumb', 'aria-hidden': 'true' })),
-            ),
+      return h('div', { className: 'ogr-sec' },
+        h('div', { className: 'ogr-secHead' },
+          h('span', { className: 'ogr-secLabel' }, T.quotaSectionTitle),
+        ),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: '10px', marginTop: '8px' } }, windows),
+        data && data.error ? h('p', { className: 'ogr-hint', title: data.error }, data.error) : null,
+      )
+    }
+
+    /**
+     * The sidebar quota-entry switch, moved under the refresh schedule.
+     *
+     * It stays on this page rather than beside the balance it controls: the
+     * balance now shares the log page, and a display control belongs with
+     * the other display controls, not between the reader and the numbers.
+     */
+    function SidebarToggle() {
+      useLocaleTick()
+      const sidebarOn = useSidebarPref()
+      const [saving, setSaving] = useState(false)
+      const toggleSidebar = async () => {
+        if (saving) return
+        const next = !sidebarOn
+        setSaving(true)
+        setSidebarPref(next) // optimistic; reverted below on failure
+        try {
+          unwrap(await apiOf().setSidebar(next), 'setSidebar')
+        } catch {
+          setSidebarPref(sidebarOn)
+        } finally {
+          setSaving(false)
+        }
+      }
+      return h('div', { className: 'ogr-entry' },
+        h('div', { className: 'ogr-row' },
+          h('span', { className: 'ogr-label' }, T.sidebarEntry),
+          h('span', { className: 'ogr-switch-group' },
+            h('span', { className: 'ogr-switch-copy' }, sidebarOn ? T.sidebarOn : T.sidebarOff),
+            h('button', {
+              className: 'ogr-switch', 'data-on': sidebarOn ? '1' : '0',
+              role: 'switch', 'aria-checked': sidebarOn, 'aria-label': T.sidebarEntry,
+              disabled: saving, onClick: toggleSidebar,
+            }, h('span', { className: 'ogr-switch-thumb', 'aria-hidden': 'true' })),
           ),
         ),
-        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: '10px', marginTop: '10px' } }, windows),
-        data && data.error ? h('p', { className: 'ogr-hint', title: data.error }, data.error) : null,
+        h('p', { className: 'ogr-hint', style: { margin: '6px 0 0' } }, T.sidebarHint),
       )
     }
 
@@ -951,9 +1143,13 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState('')
       const [busy, setBusy] = useState(false)
       const busyRef = useRef(false)
+      /** Measured decode rate per model id, from the local usage ledger. */
+      const [speeds, setSpeeds] = useState({})
 
       // A probe takes tens of seconds, so the table refreshes on a timer while
-      // it runs and the page shows progress instead of a frozen list.
+      // it runs and the page shows progress instead of a frozen list. The
+      // ledger rides the same tick: it changes only when a real call finishes,
+      // so 5s is already generous and no extra request is made for it.
       useEffect(() => {
         if (!active) return undefined
         let stopped = false
@@ -965,6 +1161,24 @@ window.__ModuleLoader__.load({
             if (!stopped && snapshot) setData(snapshot)
           } catch (e) {
             if (!stopped && e && e.message) setError(e.message)
+          }
+          // The ledger is optional history ridden along on the same tick. It
+          // has its own catch on purpose: a host whose route table predates
+          // this method answers 404, and that must not turn the probe page
+          // into an error page — the speed column simply stays "—".
+          try {
+            const ledger = unwrap(await apiOf().ledger(), 'ledger')
+            if (!stopped && ledger && Array.isArray(ledger.models)) {
+              const next = {}
+              for (const row of ledger.models) {
+                if (row && row.provider === NV_ROUTE && Number.isFinite(row.tps)) {
+                  next[row.model] = row.tps
+                }
+              }
+              setSpeeds((prev) => (sameKeys(prev, next) ? prev : next))
+            }
+          } catch {
+            // No measured history available; the column reads as "—".
           }
           if (!stopped) {
             timer = window.setTimeout(tick, busyRef.current ? 500 : 5000)
@@ -1047,7 +1261,9 @@ window.__ModuleLoader__.load({
             : null,
         ),
 
-        // The table: model, verdict, latency, and why.
+        // The table: model, verdict, latency, measured rate. The "why" column is
+        // gone — a 400 that only names a rejected parameter told the reader
+        // nothing they could act on, and the width it held now goes to the id.
         h('div', { className: 'ogr-nvTablewrap' },
           models.length === 0
             ? h('div', { className: 'ogr-nvEmpty' },
@@ -1056,20 +1272,395 @@ window.__ModuleLoader__.load({
               h('thead', null, h('tr', null,
                 h('th', null, T.nvColModel),
                 h('th', null, T.nvColState),
-                h('th', { className: 'ogr-nvNum' }, T.nvColMs),
-                h('th', null, T.nvColNote),
+                h('th', { className: 'ogr-nvNum', title: T.nvColMs }, T.nvColMs),
+                h('th', { className: 'ogr-nvNum', title: T.nvSpeedTip }, T.nvColSpeed),
               )),
-              h('tbody', null, models.map((m) => h('tr', { key: m.id, 'data-kind': m.kind },
-                h('td', null, h('div', { className: 'ogr-nvId', title: m.id }, m.id,
-                  m.inConfig ? null : h('span', { className: 'ogr-nvIdTag' }, T.nvNotInCatalog))),
-                h('td', null, h(NvBadge, { kind: m.kind })),
-                h('td', { className: 'ogr-nvNum', title: m.status ? `HTTP ${m.status}` : undefined }, nvMs(m.ms)),
-                h('td', null, h('div', { className: 'ogr-nvNote', title: m.note || undefined }, m.note || '—')),
-              ))),
+              h('tbody', null, models.map((m) => {
+                const tps = speeds[m.id]
+                return h('tr', { key: m.id, 'data-kind': m.kind },
+                  h('td', null, h('div', { className: 'ogr-nvId', title: m.id }, m.id,
+                    m.inConfig ? null : h('span', { className: 'ogr-nvIdTag' }, T.nvNotInCatalog))),
+                  h('td', null, h(NvBadge, { kind: m.kind })),
+                  h('td', { className: 'ogr-nvNum', title: m.status ? `HTTP ${m.status}` : undefined }, nvMs(m.ms)),
+                  // History, not this run: it is the weighted rate of real
+                  // calls, so "—" means "never measured", never "measured slow".
+                  h('td', {
+                    className: 'ogr-nvNum ogr-nvRate',
+                    title: tps === undefined ? T.nvSpeedTip : `${tps} ${T.usageColTps} · ${T.nvSpeedTip}`,
+                  }, tps === undefined ? T.usageNone : tps),
+                )
+              })),
             ),
         ),
+        h('p', { className: 'ogr-hint', style: { marginTop: '8px' } }, T.nvSpeedTip),
       )
     }
+
+    /**
+     * The usage page.
+     *
+     * Two routes, one ledger: the host records every call that goes through
+     * either route (the `llm/stream` wrapper in index.js), so this page
+     * answers "what did I actually spend, and how fast is each model" without
+     * spending anything itself — no request on this page ever reaches an
+     * upstream. Probes are excluded by construction, so the numbers below are
+     * conversation traffic and nothing synthetic.
+     */
+    function UsagePage({ active }) {
+      useLocaleTick()
+      const [data, setData] = useState(null)
+      const [error, setError] = useState('')
+      const [tip, setTip] = useState(null)
+      /** Which span the bar chart draws: this day's hours, recent days, weeks. */
+      const [range, setRange] = useState('day')
+
+      // Only the visible tab polls. 20s is generous for a page whose numbers
+      // move when a reply finishes, not when a second passes.
+      useEffect(() => {
+        if (!active) return undefined
+        let stopped = false
+        let timer = null
+        const tick = async () => {
+          if (stopped) return
+          try {
+            const snapshot = unwrap(await apiOf().ledger(), 'ledger')
+            if (!stopped && snapshot) {
+              setData(snapshot)
+              setError('')
+            }
+          } catch (e) {
+            if (!stopped && e && e.message) setError(e.message)
+          }
+          if (!stopped) timer = window.setTimeout(tick, 20_000)
+        }
+        void tick()
+        return () => { stopped = true; if (timer) window.clearTimeout(timer) }
+      }, [active])
+
+      if (error && !data) {
+        // A host that has not reloaded its Remote route table answers this
+        // method with a transport 404. Saying so plainly beats printing the
+        // raw status line: the manifest is right, the process is stale.
+        return h('div', { className: 'ogr-nvEmpty', title: error }, T.usageUnavailable)
+      }
+      if (!data || !data.hasData) {
+        return h('div', { className: 'ogr-nvEmpty' }, T.usageEmpty)
+      }
+
+      // Declared before any render tree is built: a handler reference evaluated
+      // while the tree is constructed would read these before they exist.
+      const showTip = (event, node) => setTip({ x: event.clientX, y: event.clientY, node })
+      const hideTip = () => setTip(null)
+
+      const grand = data.grand
+      const providers = Array.isArray(data.providers) ? data.providers : []
+      const byProvider = (id) => providers.find((p) => p.id === id) || null
+
+      // Route cards first: "which of my two routes is doing the work" is the
+      // question this page exists to answer, so it is answered before the
+      // numbers that need a second look.
+      const routeCards = [ROUTE_OG, NV_ROUTE].map((id) => {
+        const row = byProvider(id)
+        const tokens = row ? row.input + row.output : 0
+        return h('div', {
+          key: id, className: 'ogr-route', 'data-empty': row ? '0' : '1',
+        },
+          h('span', { className: 'ogr-routeName' },
+            id === ROUTE_OG ? T.usageRouteOg : T.usageRouteNv),
+          h('span', { className: 'ogr-routeVal' }, row ? fmtCount(row.calls) : T.usageNone),
+          h('span', { className: 'ogr-routeSub' },
+            row
+              ? `${fmtK(tokens)} token${row.tps === null ? '' : ` · ${row.tps} ${T.usageColTps}`}`
+              : T.usageEmpty),
+        )
+      })
+
+      // No "failed today" card: on a page whose job is "what did I spend", a
+      // failure count invites the wrong question. The per-model table still
+      // carries it, where a number can be acted on.
+      const statCards = [
+        {
+          label: T.usageStatTokens,
+          value: fmtK(grand.input + grand.output),
+          sub: `${T.usageStatIn(fmtK(grand.input))}${grand.reasoning > 0 ? ` · ${T.usageStatThink(fmtK(grand.reasoning))}` : ''}`,
+        },
+        { label: T.usageStatRequests, value: fmtCount(grand.calls), sub: T.usageRange(todayCalls(data), grand.calls) },
+        // One rate for the machine, not one route's: the host hands over the
+        // combined decode totals so this is weighted across both.
+        { label: T.usageStatTps, value: rateLabel(grand.tps), sub: null },
+        { label: T.usageStatTtft, value: msLabel(worstTtft(providers)), sub: null },
+      ].map((card) => h('div', { key: card.label, className: 'ogr-statCard' },
+        h('span', { className: 'ogr-statLabel' }, card.label),
+        h('span', { className: 'ogr-statValue' }, card.value),
+        card.sub ? h('span', { className: 'ogr-statSub' }, card.sub) : null,
+      ))
+
+      const bars = usageBars(data, range)
+      const chart = h('div', { className: 'ogr-sec' },
+        h('div', { className: 'ogr-secHead' },
+          h('span', { className: 'ogr-secLabel' }, T.usageChartTitle),
+          h('span', { className: 'ogr-seg', role: 'group', 'aria-label': T.usageChartTitle },
+            [['hour', T.usageChartHour], ['day', T.usageChartDay], ['week', T.usageChartWeek]]
+              .map(([id, label]) => h('button', {
+                key: id, type: 'button', className: 'ogr-segBtn',
+                'data-active': range === id ? '1' : '0',
+                'aria-pressed': range === id,
+                onClick: () => setRange(id),
+              }, label)),
+          ),
+        ),
+        h('div', { className: 'ogr-count' }, bars.rangeLabel),
+        h('div', { className: 'ogr-chart', role: 'img', 'aria-label': bars.rangeLabel },
+          bars.items.map((item) => h('div', {
+            key: item.key, className: 'ogr-chartCol',
+            'data-zero': item.total > 0 ? '0' : '1',
+            'data-peak': item.peak ? '1' : undefined,
+            title: item.title,
+            onMouseEnter: item.tip ? (event) => showTip(event, item.tip) : undefined,
+            onMouseLeave: item.tip ? hideTip : undefined,
+          },
+            h('div', { className: 'ogr-chartTrack' },
+              h('div', {
+                className: 'ogr-chartFill',
+                style: { height: item.total > 0 ? `${Math.max(1.5, (item.total / bars.max) * 100)}%` : '0%' },
+              })),
+            h('div', { className: 'ogr-chartLabel' }, item.label),
+          )),
+        ),
+        h('p', { className: 'ogr-hint', style: { marginTop: '6px' } }, T.usageChartHint),
+      )
+
+      const models = (Array.isArray(data.models) ? data.models : []).slice(0, 60)
+      const table = models.length === 0
+        ? null
+        : h('div', { className: 'ogr-uWrap' },
+          h('table', { className: 'ogr-uTable' },
+            h('thead', null, h('tr', null,
+              h('th', null, T.usageColModel),
+              h('th', null, T.usageColRoute),
+              h('th', { className: 'ogr-num' }, T.usageColCalls),
+              h('th', { className: 'ogr-num' }, T.usageColTokens),
+              h('th', { className: 'ogr-num' }, T.usageColTtft),
+              h('th', { className: 'ogr-num' }, T.usageColTps),
+              h('th', { className: 'ogr-num' }, T.usageColFail),
+            )),
+            h('tbody', null, models.map((row) => h('tr', { key: row.id },
+              h('td', null, h('div', { className: 'ogr-uName', title: row.id }, row.model)),
+              h('td', null, row.provider === ROUTE_OG ? T.usageRouteOg : T.usageRouteNv),
+              h('td', { className: 'ogr-num' }, fmtCount(row.calls)),
+              h('td', { className: 'ogr-num' }, fmtK(row.input + row.output)),
+              h('td', { className: 'ogr-num' }, msLabel(row.avgTtft)),
+              h('td', { className: 'ogr-num', title: row.tps === null ? T.usageTpsNone : undefined },
+                rateLabel(row.tps)),
+              h('td', { className: 'ogr-num' }, row.failed === 0 ? T.usageNone : fmtCount(row.failed)),
+            ))),
+          ))
+
+      return h('div', null,
+        error ? h('p', { className: 'ogr-hint', title: error }, error) : null,
+        h('div', { className: 'ogr-sec' },
+          h('div', { className: 'ogr-secHead' },
+            h('span', { className: 'ogr-secLabel' }, T.usageRouteTitle),
+            h('span', { className: 'ogr-count' }, T.usageRange(todayCalls(data), grand.calls)),
+          ),
+          h('div', { className: 'ogr-routes' }, routeCards),
+        ),
+        h('div', { className: 'ogr-statGrid' }, statCards),
+        chart,
+        table === null
+          ? null
+          : h('div', { className: 'ogr-sec' },
+            h('div', { className: 'ogr-secHead' },
+              h('span', { className: 'ogr-secLabel' }, T.usageModelTitle),
+              h('span', { className: 'ogr-count' }, fmtCount(models.length)),
+            ),
+            table),
+        h('p', { className: 'ogr-hint', style: { marginTop: '12px' } }, T.usageScope),
+        tip ? h('div', {
+          className: 'ogr-tip', role: 'tooltip', style: tipPointStyle(tip),
+        }, tip.node) : null,
+      )
+    }
+
+    /** Legend-free: the bar chart's scale is its own height. */
+    /**
+     * Position a hover card next to the pointer, flipping near the viewport
+     * edges. A 24-bar chart is ~29px per column, so a card anchored to the bar
+     * would cross the whole chart to point at its subject.
+     */
+    function tipPointStyle(point) {
+      const width = 230
+      const height = 190
+      const viewWidth = typeof window === 'undefined' ? 0 : window.innerWidth
+      const viewHeight = typeof window === 'undefined' ? 0 : window.innerHeight
+      const left = viewWidth > 0 && point.x + 16 + width > viewWidth ? point.x - 16 - width : point.x + 16
+      const top = viewHeight > 0 && point.y + 16 + height > viewHeight ? point.y - 16 - height : point.y + 16
+      return { left: Math.max(8, left), top: Math.max(8, top) }
+    }
+
+    /** Rows of one hover card: title, then the totals that explain the bar. */
+    function tipRows(label, rows) {
+      return h('div', null,
+        h('div', { className: 'ogr-tipName' }, label),
+        h('div', { className: 'ogr-tipSep' }),
+        rows.map((row, index) => h('div', { key: index, className: 'ogr-tipRow' },
+          h('span', null, row[0]), h('span', null, row[1]))),
+      )
+    }
+
+    /** `YYYY-MM-DD` → `MM/DD`, for an axis label that must fit one column. */
+    const shortDate = (day) => day.slice(5).replace('-', '/')
+
+    /** Local calendar day `back` days before today, as `YYYY-MM-DD`. */
+    const dayOffset = (back) => {
+      const d = new Date()
+      d.setDate(d.getDate() - back)
+      const m = String(d.getMonth() + 1).padStart(2, '0')
+      const day = String(d.getDate()).padStart(2, '0')
+      return `${d.getFullYear()}-${m}-${day}`
+    }
+
+    /**
+     * The bars for one range, as { items, max, rangeLabel }.
+     *
+     * Height is relative to the busiest bar in the visible span, so a quiet
+     * week still shows shape; the exact number lives in the hover card rather
+     * than on the axis, where 24 labels would not fit anyway.
+     */
+    function usageBars(data, range) {
+      const splitRows = (total, providers) => {
+        const rows = [[T.usageColTokens, fmtK(total)]]
+        for (const id of Object.keys(providers || {})) {
+          rows.push([
+            id === ROUTE_OG ? T.usageRouteOg : T.usageRouteNv,
+            `${fmtK(providers[id].input + providers[id].output)} · ${fmtCount(providers[id].calls)}`,
+          ])
+        }
+        return rows
+      }
+      const finish = (items, rangeLabel) => {
+        const max = items.reduce((peak, item) => Math.max(peak, item.total), 0)
+        const peakKey = items.find((item) => item.total === max && max > 0)?.key
+        return {
+          max: max > 0 ? max : 1,
+          rangeLabel,
+          items: items.map((item) => ({
+            ...item,
+            peak: item.key === peakKey,
+            // A bar with traffic earns the full label plus its total; a zero
+            // bar earns only its date, so the native tooltip never claims a
+            // number that was not measured.
+            title: item.total > 0 ? `${item.title} · ${fmtK(item.total)} token` : shortDate(item.title || ''),
+            tip: item.total > 0 ? tipRows(item.title, splitRows(item.total, item.providers)) : null,
+          })),
+        }
+      }
+
+      /**
+       * A fixed number of calendar-aligned buckets ending today.
+       *
+       * Padding matters: a time axis that silently starts at the first day
+       * with traffic makes "I only used it twice last week" look like "I
+       * started last week". A bucket with no tokens is a zero bar, which is
+       * the truth, not a gap.
+       */
+      const paddedDays = (count, pick) => {
+        const out = []
+        for (let back = count - 1; back >= 0; back -= 1) {
+          const day = dayOffset(back)
+          const hit = pick(day)
+          out.push(hit ?? {
+            key: day, label: shortDate(day), title: day, total: 0,
+            providers: {},
+          })
+        }
+        return out
+      }
+
+      if (range === 'hour') {
+        const hours = Array.isArray(data.hours) ? data.hours : []
+        return finish(hours.map((entry) => ({
+          key: `h${entry.hour}`,
+          label: entry.hour % 6 === 0 ? String(entry.hour) : '',
+          total: entry.total,
+          providers: entry.providers,
+          title: `${entry.day} ${String(entry.hour).padStart(2, '0')}:00`,
+        })), T.usageChartRangeHour(hours[0]?.day ?? data.day))
+      }
+
+      if (range === 'week') {
+        // Eight whole weeks ending today, aggregated from the day buckets.
+        // Each bucket is a rolling 7-day window, so the last bar always covers
+        // a full week rather than a partial one that reads as a collapse.
+        const byDay = new Map([...data.days].sort((a, b) => a.day.localeCompare(b.day))
+          .map((day) => [day.day, day]))
+        const weeks = []
+        for (let back = 0; back < 8; back += 1) {
+          const slice = []
+          for (let d = back * 7 + 6; d >= back * 7; d -= 1) slice.push(byDay.get(dayOffset(d)))
+          const total = slice.reduce((sum, day) => sum + (day ? day.total : 0), 0)
+          const providers = {}
+          for (const day of slice) {
+            for (const [id, row] of Object.entries(day?.providers ?? {})) {
+              const acc = providers[id] ?? { input: 0, output: 0, calls: 0 }
+              acc.input += row.input
+              acc.output += row.output
+              acc.calls += row.calls
+              providers[id] = acc
+            }
+          }
+          const last = dayOffset(back * 7)
+          const first = dayOffset(back * 7 + 6)
+          weeks.push({
+            key: `w${first}`, total, providers,
+            title: `${first} → ${last}`, label: shortDate(last),
+          })
+        }
+        return finish(weeks.reverse(), T.usageChartRangeWeek)
+      }
+
+      const days = [...data.days].sort((a, b) => a.day.localeCompare(b.day))
+      const byDay = new Map(days.map((day) => [day.day, day]))
+      return finish(paddedDays(14, (day) => {
+        const hit = byDay.get(day)
+        return hit
+          ? { key: hit.day, total: hit.total, providers: hit.providers, title: hit.day, label: shortDate(hit.day) }
+          : null
+      }), T.usageChartRangeDay)
+    }
+
+    /** Calls recorded today across both routes. */
+    function todayCalls(data) {
+      const today = data.days.find((d) => d.day === data.day)
+      if (!today) return 0
+      return Object.keys(today.providers).reduce((sum, id) => sum + today.providers[id].calls, 0)
+    }
+
+    /** Worst (slowest) mean first-token time among the routes that have one. */
+    function worstTtft(providers) {
+      const values = providers.map((p) => p.avgTtft).filter((v) => Number.isFinite(v))
+      return values.length === 0 ? null : Math.max(...values)
+    }
+
+    const rateLabel = (v) => (Number.isFinite(v) ? v : T.usageNone)
+    const msLabel = (v) => (Number.isFinite(v) ? `${v} ms` : T.usageNone)
+
+    /** 1.2k / 12.3k / 4.5M — a card value must stay one line at any size. */
+    function fmtK(n) {
+      const value = Number(n)
+      if (!Number.isFinite(value)) return '0'
+      if (value < 1000) return String(Math.round(value))
+      if (value < 1_000_000) return `${(value / 1000).toFixed(value < 10_000 ? 1 : 0)}k`
+      return `${(value / 1_000_000).toFixed(1)}M`
+    }
+
+    /** Group separators for request counts, where the exact number matters. */
+    function fmtCount(n) {
+      const value = Number(n)
+      if (!Number.isFinite(value)) return T.usageNone
+      return Math.round(value).toLocaleString(T.locale)
+    }
+
 
     function Panel() {
       useLocaleTick()
@@ -1081,7 +1672,7 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState('')
       const [intervalEditing, setIntervalEditing] = useState(false)
       const [intervalDraft, setIntervalDraft] = useState(String(DEFAULT_SCHEDULE.intervalMin))
-      const [tab, setTab] = useState('refresh')
+      const [tab, setTab] = useState('log')
 
       const logRef = useRef(null)
       const stickToBottomRef = useRef(true)
@@ -1271,13 +1862,14 @@ window.__ModuleLoader__.load({
         : null
       const session = status.session
 
-      // CodeArts-style segmented tabs; one card, one active panel at a time.
+      // CodeArts-style segmented tabs; one card, one active panel at a time. The
+      // order is the order of use: what just happened, what is alive, how it is
+      // kept alive, what it all cost.
       const tabItems = [
-        { id: 'refresh', label: T.tabRefresh },
         { id: 'log', label: T.tabLog },
-        { id: 'quota', label: T.tabQuota },
-        { id: 'session', label: T.tabSession },
         { id: 'nvidia', label: T.tabNvidia },
+        { id: 'refresh', label: T.tabRefresh },
+        { id: 'usage', label: T.tabUsage },
       ]
 
       const refreshPage = h('div', null,
@@ -1405,6 +1997,9 @@ window.__ModuleLoader__.load({
           : null,
       )
 
+      // Compact form of the old session page: status, hits and the header on
+      // the wire, three lines instead of six. It is context for the schedule
+      // above it, not a page of its own.
       const sessionPage = h('div', { className: 'ogr-entry' },
         h('div', { className: 'ogr-row' },
           h('span', { className: 'ogr-label' }, T.statusLabel),
@@ -1414,30 +2009,30 @@ window.__ModuleLoader__.load({
             h('span', { className: 'ogr-statusDot' }),
             session && session.hits > 0 ? T.sessionRunning : T.sessionIdle,
           ),
+          h('span', { className: 'ogr-meta', style: { marginLeft: 'auto' } },
+            session && session.hits > 0
+              ? T.sessionHits(session.hits, fmtTime(session.lastAt))
+              : T.sessionEmpty),
         ),
-        h('div', { className: 'ogr-session-detail' },
-          session && session.hits > 0
-            ? T.sessionHits(session.hits, fmtTime(session.lastAt))
-            : T.sessionEmpty,
-          session && session.lastProvider
-            ? h('div', { className: 'ogr-mono' }, `${session.lastProvider} / ${session.lastModel}`)
-            : null,
-        ),
+        session && session.lastProvider
+          ? h('div', { className: 'ogr-session-detail' },
+            `${session.lastProvider} / ${session.lastModel}`)
+          : null,
         // Show what actually goes on the wire. In uuid mode this is a random
         // value minted by the plugin; in session-id mode the host masks it.
-        h('div', { style: { marginTop: '10px' } },
-          h('div', { className: 'ogr-label' }, T.headerWritten),
-          h('div', { className: 'ogr-mono', style: { marginTop: '4px' } },
-            session && session.lastHeader
-              ? `${session.headerName}: ${session.lastHeader}`
-              : T.headerPending),
-        ),
+        h('div', { className: 'ogr-session-detail ogr-mono' },
+          session && session.lastHeader
+            ? `${session.headerName}: ${session.lastHeader}`
+            : T.headerPending),
       )
 
       // The header operations belong to the tab they act on. Showing "refresh
       // opencode-go" while the NVIDIA tab is open would refresh the wrong
-      // route, so the actions and the status line follow the active tab.
+      // route, and on the usage page there is nothing to start — so the
+      // actions and the status line follow the active tab.
       const onNvidia = tab === 'nvidia'
+      const onUsage = tab === 'usage'
+      const showActions = tab === 'log' || tab === 'refresh'
 
       return h('div', { className: 'ogr-root' },
         h('style', null, css),
@@ -1445,11 +2040,16 @@ window.__ModuleLoader__.load({
           h('div', { className: 'ogr-head' },
             h('div', { className: 'ogr-headText' },
               h('h2', { className: 'ogr-name' }, T.title),
-              h('p', { className: 'ogr-desc' }, onNvidia ? T.nvSubtitle : T.subtitle),
-              h('span', { className: 'ogr-statusLine', 'data-tone': onNvidia ? 'idle' : stateTone },
-                h('span', { className: 'ogr-statusDot' }), onNvidia ? T.tabNvidia : stateText),
+              h('p', { className: 'ogr-desc' },
+                onNvidia ? T.nvSubtitle : onUsage ? T.usageSubtitle : T.subtitle),
+              h('span', {
+                className: 'ogr-statusLine',
+                'data-tone': onNvidia || onUsage ? 'idle' : stateTone,
+              },
+                h('span', { className: 'ogr-statusDot' }),
+                onNvidia ? T.tabNvidia : onUsage ? T.tabUsage : stateText),
             ),
-            onNvidia ? null : h('div', { className: 'ogr-headActions' },
+            showActions ? h('div', { className: 'ogr-headActions' },
               h('button', {
                 className: 'ogr-btn ogr-btn-primary', disabled: status.running,
                 title: T.refreshHint, onClick: doRefresh,
@@ -1460,7 +2060,7 @@ window.__ModuleLoader__.load({
                 className: 'ogr-btn', title: T.cancel,
                 disabled: !status.running, onClick: doAbort,
               }, T.cancel),
-            ),
+            ) : null,
           ),
           h('div', { className: 'ogr-body' },
             h('div', { className: 'ogr-tabs', role: 'tablist', 'aria-label': T.tabsLabel },
@@ -1472,13 +2072,17 @@ window.__ModuleLoader__.load({
               }, item.label)),
             ),
             h('div', { className: 'ogr-tabPanel', role: 'tabpanel' },
-              tab === 'refresh' ? refreshPage : null,
-              tab === 'log' ? logPage : null,
-              tab === 'quota' ? h(QuotaBlock) : null,
-              tab === 'session' ? sessionPage : null,
+              // The three balance windows sit under the log they explain, and
+              // the sidebar switch moved to the refresh page with the rest of
+              // the display controls.
+              tab === 'log' ? h('div', null, logPage, h(QuotaCards)) : null,
               // Mounted only while visible: a hidden tab must not poll, and the
               // host has no way to know which tab the user is on.
               onNvidia ? h(NvTab, { active: true }) : null,
+              tab === 'refresh'
+                ? h('div', null, refreshPage, h(SidebarToggle), sessionPage)
+                : null,
+              onUsage ? h(UsagePage, { active: true }) : null,
             ),
           ),
         ),
