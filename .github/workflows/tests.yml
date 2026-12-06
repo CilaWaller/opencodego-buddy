@@ -1,0 +1,27 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  node-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: node --test
+        run: node --test
+      - name: packaging preconditions
+        # 打包脚本的前置校验（files 在盘上、导入集合 ⊆ 打包集合、安装脚本带 BOM），
+        # 只校验不写文件。1.10.1 的事故正是这一环没人守。
+        env:
+          PACK_CHECK_ONLY: '1'
+        run: node scripts/pack.cjs
