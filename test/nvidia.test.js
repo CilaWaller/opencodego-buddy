@@ -261,8 +261,9 @@ test('contract: the host mounts the nvidia service beside opencode-go', () => {
 
 test('contract: the NVIDIA tab is only mounted while selected', () => {
   const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
-  // Mounting it unconditionally would keep a hidden tab polling the host.
-  assert.match(client, /onNvidia \? h\(NvTab\) : null/)
+  // Mounting it unconditionally would keep a hidden tab polling the host. The
+  // props carry the probe action up to the card header (see pages.test.js).
+  assert.match(client, /onNvidia \? h\(NvTab, \{ actRef: nvAct, onBusy: setNvBusy \}\) : null/)
   assert.match(client, /\{ id: 'nvidia', label: T\.tabNvidia \}/)
 })
 

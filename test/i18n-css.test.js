@@ -152,11 +152,13 @@ test('css: multi-class className lists are checked word by word', () => {
   assert.ok([...defined].some((k) => k.startsWith('ogq-')), 'the quota rules are collected')
   // The multi-word case must not be theoretical: these are the elements the
   // old single-token sweep could never reach.
-  assert.ok(multiWord.size >= 5, `multi-class elements are swept (${multiWord.size} found)`)
+  assert.ok(multiWord.size >= 4, `multi-class elements are swept (${multiWord.size} found)`)
   assert.ok([...multiWord].some((v) => v === 'ogr-notice ogr-nvStatus'), 'the nvidia status line is covered')
   // A sweep that validates nothing would pass silently: the page dresses a
   // few hundred elements in close to a hundred distinct class names.
   assert.ok(used.size >= 60, `the sweep covers the page (${used.size} distinct class names)`)
+  // The floor tracks how many distinct multi-class elements the page really
+  // has: the probe button moving into the header merged two of them.
 })
 
 test('css: the bar chart is styled, and the calendar is gone', () => {

@@ -161,7 +161,7 @@ test('polling: the dead `active` switch is gone from the two tab pages', () => {
   assert.doesNotMatch(client, /function UsagePage\(\{ active \}\)/)
   assert.doesNotMatch(client, /if \(!active\) return/)
   assert.doesNotMatch(client, /\}, \[active\]\)/)
-  assert.match(client, /onNvidia \? h\(NvTab\) : null/)
+  assert.match(client, /onNvidia \? h\(NvTab, \{ actRef: nvAct, onBusy: setNvBusy \}\) : null/)
   assert.match(client, /onUsage \? h\(UsagePage\) : null/)
 })
 
@@ -180,13 +180,37 @@ test('docs: the header comment describes the polling that actually exists', () =
 test('nvidia page: the probe button wears its own icon, not the log glyph', () => {
   // It asked for `pulse`, which the Icon map did not define, so the button
   // silently wore the log's activity glyph and the two looked identical.
-  assert.match(client, /h\(Icon, \{ name: 'pulse', size: 15 \}\)/)
+  assert.match(client, /h\(Icon, \{ name: 'pulse', size: 14 \}\)/)
   assert.match(client, /pulse: \[h\('path'/)
   const paths = client.slice(client.indexOf('function Icon('), client.indexOf('function SwitchControl('))
   assert.ok(/pulse:/.test(paths), 'pulse is one of the map\'s own entries')
   assert.notEqual(paths.match(/activity: \[h\('path', \{ key: 'a', d: '([^']+)'/)[1],
     paths.match(/pulse: \[h\('path', \{ key: 'a', d: '([^']+)'/)[1],
     'pulse draws a different path from activity')
+})
+
+test('pages: the probe button sits in the card header, next to where refresh lives', () => {
+  // The one action that starts a probe belongs in the same header row as the
+  // log page's refresh button — same slot, same place on the screen — instead
+  // of a second button further down the card.
+  const panel = client.slice(client.indexOf('function Panel('))
+  assert.match(panel, /h\(Icon, \{ name: 'pulse', size: 14 \}\)/)
+  assert.match(panel, /disabled: nvBusy/)
+  // Rendered exactly once: a second copy would mean two sources of truth for
+  // "a probe is running".
+  assert.equal([...client.matchAll(/T\.nvProbeNow/g)].length, 1, 'the probe label is rendered once')
+  // The NVIDIA body hands the action up rather than drawing its own.
+  assert.match(client, /function NvTab\(\{ actRef, onBusy \}\) \{/)
+  assert.doesNotMatch(client, /ogr-nvProbe/)
+})
+
+test('pages: the schedule page carries no route buttons', () => {
+  // A schedule page sets a rule; it starts nothing. Refresh/cancel there
+  // would act on a route the reader is not looking at.
+  assert.match(client, /const showActions = tab === 'log'/)
+  assert.doesNotMatch(client, /tab === 'log' \|\| tab === 'refresh'/)
+  // The status line still follows the tab, which is what the header says.
+  assert.match(client, /const onNvidia = tab === 'nvidia'/)
 })
 
 // ── render smoke tests over a minimal React runtime ───────────────────────
@@ -572,6 +596,56 @@ test('polling: only the mounted tab asks the host, and unmounting stops it', asy
   flush(); await settle()
   flush(); await settle()
   assert.equal(counts['remote.ogrefresh.ledger'], ledgerUnmounted, 'the usage page stops when it unmounts')
+})
+
+test('nvidia page: the header probe button really probes, and refresh leaves the header', async () => {
+  const counts = {}
+  const { runtime, root, flush } = await loadPanel(counts)
+  await settle()
+  runtime.assertClean('on the log page')
+
+  // Every button that is not a tab selector.
+  const buttons = () => collect(root.output, (node) => {
+    if (node.type === 'button' && node.props && node.props.role !== 'tab') return [node]
+    return []
+  })
+
+  // The log page's header holds the refresh pair, and no probe.
+  assert.ok(buttons().some((b) => includesText(b, '立即刷新')), 'the log page offers refresh')
+  assert.ok(!buttons().some((b) => includesText(b, '一键探活')), 'the log page offers no probe')
+
+  // Switching to the NVIDIA page swaps them: the probe takes the slot the
+  // refresh pair occupied, and the pair is gone.
+  clickTab(root, 'NVIDIA')
+  await settle()
+  runtime.assertClean('on the nvidia page')
+  assert.ok(buttons().some((b) => includesText(b, '一键探活')), 'the header now offers the probe')
+  assert.ok(!buttons().some((b) => includesText(b, '立即刷新')), 'refresh is no longer in the header')
+  assert.ok(!buttons().some((b) => includesText(b, '取消刷新')), 'nor is cancel')
+
+  // The schedule page starts nothing at all.
+  clickTab(root, '刷新')
+  await settle()
+  runtime.assertClean('on the refresh page')
+  assert.ok(!buttons().some((b) => includesText(b, '立即刷新')), 'the schedule page carries no refresh')
+  assert.ok(!buttons().some((b) => includesText(b, '一键探活')), 'or probe')
+
+  // And the header button is wired, not decoration: the page publishes its
+  // action through a ref, which is exactly the kind of plumbing that fails
+  // silently — a click that does nothing looks like a working button.
+  clickTab(root, 'NVIDIA')
+  await settle()
+  const probe = buttons().find((b) => includesText(b, '一键探活'))
+  assert.ok(probe, 'the probe button is back in the header')
+  assert.equal(probe.props.disabled, false, 'and it is enabled when idle')
+  const refreshBefore = counts['remote.nvprobe.refresh'] || 0
+  const statusBefore = counts['remote.nvprobe.status'] || 0
+  probe.props.onClick()
+  await settle()
+  assert.equal(counts['remote.nvprobe.refresh'], refreshBefore + 1, 'clicking it probes the route')
+  assert.ok(counts['remote.nvprobe.status'] > statusBefore, 'and reads the finished snapshot')
+  flush(); await settle()
+  runtime.assertClean('after probing')
 })
 
 test('polling: a host that stops answering is backed off, then stopped with a retry', async () => {

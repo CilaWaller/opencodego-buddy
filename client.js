@@ -15,6 +15,9 @@
  *
  * All work lives in the host services `ctx.get('remote.ogrefresh')` and
  * `ctx.get('remote.nvprobe')`; this module only renders and drives them.
+ * The card header carries one primary action per tab — refresh/cancel on the
+ * log page, the probe on the NVIDIA page, nothing on the others — because an
+ * action belongs to the route it acts on and a schedule starts nothing.
  * Polling is 300ms while a refresh runs and 3s when idle (6s once the
  * window is hidden — hidden only slows the panel-level status poll), and a
  * tab that is not on screen polls nothing, because only the active tab is
@@ -630,7 +633,6 @@ window.__ModuleLoader__.load({
 .ogr-session-detail{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px;margin-top:2px}
 /* ── NVIDIA tab: one button, verdicts, latency ───────────────────────── */
 .ogr-nvAction{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
-.ogr-nvProbe{min-height:34px;padding:6px 18px;font-size:13px;font-weight:600}
 .ogr-nvStatus{margin:0;min-width:0;flex:1 1 180px}
 .ogr-nvStats{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
 .ogr-nvStat{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;font-size:12px;line-height:18px;padding:2px 9px;border-radius:999px;border:.5px solid transparent;font-variant-numeric:tabular-nums}
@@ -1141,7 +1143,7 @@ window.__ModuleLoader__.load({
      * an unmounted page polls nothing — a flag that is always `true` would
      * only pretend to be that guarantee.
      */
-    function NvTab() {
+    function NvTab({ actRef, onBusy }) {
       const [data, setData] = useState({
         running: false, progress: null, models: [], lastRun: null,
         route: null, routeError: null,
@@ -1227,6 +1229,17 @@ window.__ModuleLoader__.load({
       const lastRun = data.lastRun
       const models = Array.isArray(data.models) ? data.models : []
 
+      // Publish the action to the card header (see Panel) on every render, so
+      // the button up there always calls the current closure; and report the
+      // busy edge only when it changes, so the header is not re-rendered into
+      // a loop.
+      useEffect(() => { if (actRef) actRef.current = { run: doProbe, busy: busyNow } })
+      useEffect(() => {
+        if (!onBusy) return undefined
+        onBusy(busyNow)
+        return () => onBusy(false)
+      }, [busyNow])
+
       const statusText = data.routeError
         ? data.routeError
         : error
@@ -1240,14 +1253,10 @@ window.__ModuleLoader__.load({
               : T.nvIdle
 
       return h('div', null,
-        // One action, full width, impossible to miss.
+        // The probe button moved up to the card header, where the log page's
+        // refresh button already is. What stays here is the answer the button
+        // produces: progress while it runs, the verdict summary once it is done.
         h('div', { className: 'ogr-nvAction' },
-          h('button', {
-            className: 'ogr-btn ogr-btn-primary ogr-nvProbe',
-            disabled: busyNow,
-            title: T.nvProbeHint,
-            onClick: () => void doProbe(),
-          }, h(Icon, { name: 'pulse', size: 15 }), busyNow ? T.nvProbingShort : T.nvProbeNow),
           h('span', {
             className: 'ogr-notice ogr-nvStatus',
             'data-tone': error || data.routeError ? 'error' : undefined,
@@ -1709,6 +1718,13 @@ window.__ModuleLoader__.load({
       const [intervalEditing, setIntervalEditing] = useState(false)
       const [intervalDraft, setIntervalDraft] = useState(String(DEFAULT_SCHEDULE.intervalMin))
       const [tab, setTab] = useState('log')
+      // The NVIDIA page publishes its probe here so the button can live in the
+      // card header (the slot the log page's refresh button occupies). The
+      // function crosses through a ref — it changes identity every render —
+      // while only the boolean crossing into state can trigger a re-render, so
+      // no loop is possible.
+      const nvAct = useRef(null)
+      const [nvBusy, setNvBusy] = useState(false)
 
       const logRef = useRef(null)
       const stickToBottomRef = useRef(true)
@@ -2089,37 +2105,47 @@ window.__ModuleLoader__.load({
             : T.headerPending),
       )
 
-      // The header operations belong to the tab they act on. Showing "refresh
-      // opencode-go" while the NVIDIA tab is open would refresh the wrong
-      // route, and on the usage page there is nothing to start — so the
-      // actions and the status line follow the active tab.
+      // The header operations belong to the tab they act on. The schedule page
+      // starts nothing — its rule fires on its own — so it carries no buttons;
+      // the NVIDIA page starts a probe instead of a refresh; and on the usage
+      // page there is nothing to start at all.
       const onNvidia = tab === 'nvidia'
       const onUsage = tab === 'usage'
-      const showActions = tab === 'log' || tab === 'refresh'
+      const showActions = tab === 'log'
 
       // While the status poll is blind, the header's job is the outage and
-      // the way out of it — not a refresh action that cannot reach the host
-      // and would only fail a second time.
+      // the way out of it — not an action that cannot reach the host and would
+      // only fail a second time.
       const headActions = pollError
         ? h('div', { className: 'ogr-headActions' },
           h('span', { className: 'ogr-notice', 'data-tone': 'error' }, T.hostUnavailable),
           h('button', {
             className: 'ogr-btn', title: T.retryPoll, onClick: retryPoll,
           }, T.retryPoll))
-        : showActions
+        : onNvidia
           ? h('div', { className: 'ogr-headActions' },
+            // One action for the page, in the slot the log page's refresh
+            // button occupies — the same row, the same place on the screen.
             h('button', {
-              className: 'ogr-btn ogr-btn-primary', disabled: status.running,
-              title: T.refreshHint, onClick: doRefresh,
-            }, h(Icon, { name: 'refresh', size: 14 }), status.running ? T.refreshing : T.refreshNow),
-            // Cancel stays mounted (disabled when idle) so the row never
-            // changes height when a refresh starts or ends.
-            h('button', {
-              className: 'ogr-btn', title: T.cancel,
-              disabled: !status.running, onClick: doAbort,
-            }, T.cancel),
-          )
-          : null
+              className: 'ogr-btn ogr-btn-primary',
+              disabled: nvBusy,
+              title: T.nvProbeHint,
+              onClick: () => { const act = nvAct.current; if (act && !act.busy) void act.run() },
+            }, h(Icon, { name: 'pulse', size: 14 }), nvBusy ? T.nvProbingShort : T.nvProbeNow))
+          : showActions
+            ? h('div', { className: 'ogr-headActions' },
+              h('button', {
+                className: 'ogr-btn ogr-btn-primary', disabled: status.running,
+                title: T.refreshHint, onClick: doRefresh,
+              }, h(Icon, { name: 'refresh', size: 14 }), status.running ? T.refreshing : T.refreshNow),
+              // Cancel stays mounted (disabled when idle) so the row never
+              // changes height when a refresh starts or ends.
+              h('button', {
+                className: 'ogr-btn', title: T.cancel,
+                disabled: !status.running, onClick: doAbort,
+              }, T.cancel),
+            )
+            : null
 
       return h('div', { className: 'ogr-root' },
         h('style', null, css),
@@ -2155,7 +2181,7 @@ window.__ModuleLoader__.load({
               tab === 'log' ? h('div', null, logPage, h(QuotaCards)) : null,
               // Mounted only while visible: a hidden tab must not poll, and the
               // host has no way to know which tab the user is on.
-              onNvidia ? h(NvTab) : null,
+              onNvidia ? h(NvTab, { actRef: nvAct, onBusy: setNvBusy }) : null,
               tab === 'refresh'
                 ? h('div', null, refreshPage, h(SidebarToggle), sessionPage)
                 : null,
