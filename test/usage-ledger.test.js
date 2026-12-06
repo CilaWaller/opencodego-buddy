@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -27,6 +27,14 @@ test('decodeWindow: a real window yields its rate, a failed call never does', ()
 
 // ── accumulation ─────────────────────────────────────────────────────────
 
+/** The module's own day key, so a test can name the buckets it writes to disk. */
+function keyOfDay(at) {
+  const d = new Date(at)
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${d.getFullYear()}-${m}-${day}`
+}
+
 function ledgerIn(fn) {
   const dir = mkdtempSync(join(tmpdir(), 'og-ledger-'))
   const file = join(dir, 'usage.json')
@@ -34,6 +42,9 @@ function ledgerIn(fn) {
   try {
     fn(ledger)
   } finally {
+    // Dispose first: a pending coalescing write would otherwise recreate the
+    // directory after it was removed, leaving litter in the temp folder.
+    ledger.dispose()
     rmSync(dir, { recursive: true, force: true })
   }
 }
@@ -129,6 +140,9 @@ test('ledger: recording never throws, whatever it is handed', () => {
       ledger.record(bad)
     }
     assert.doesNotThrow(() => ledger.snapshot())
+    // Junk that is handled is not a failure: the counter is for what the
+    // ledger could not fold, not for what it refused.
+    assert.equal(ledger.snapshot().recordFailures, 0)
   })
 })
 
@@ -209,6 +223,280 @@ test('ledger: a missing file starts empty instead of failing', () => {
     assert.deepEqual(snap.days, [])
     assert.equal(snap.last, null)
     assert.equal(snap.writable, true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ── what comes back from disk ────────────────────────────────────────────
+
+test('ledger: a file from another version starts empty instead of being half-trusted', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'og-ledger-'))
+  const file = join(dir, 'usage.json')
+  try {
+    writeFileSync(file, `${JSON.stringify({
+      v: 2,
+      days: { [keyOfDay(Date.now())]: { total: 999, providers: { nvidia: { calls: 3, input: 10, output: 20 } }, models: {} } },
+      hours: {},
+      models: { 'nvidia::m-a': { calls: 3, input: 10, output: 20 } },
+      samples: [{ at: Date.now(), provider: 'nvidia', model: 'm-a', ok: true, input: 10, output: 20, ttftMs: 1, tps: 2 }],
+    })}\n`, 'utf8')
+
+    const snap = createUsageLedger({ file }).snapshot()
+    assert.equal(snap.hasData, false, 'a version this module did not write is discarded whole')
+    assert.deepEqual(snap.providers, [])
+    assert.deepEqual(snap.days, [])
+    assert.equal(snap.last, null)
+
+    // The same content at this module's version reads normally — the gate is
+    // about the version number, not about the data being real.
+    const fixed = JSON.parse(readFileSync(file, 'utf8'))
+    fixed.v = 1
+    writeFileSync(file, JSON.stringify(fixed), 'utf8')
+    assert.equal(createUsageLedger({ file }).snapshot().grand.calls, 3)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ledger: an oversized file is ignored before it is parsed', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'og-ledger-'))
+  const file = join(dir, 'usage.json')
+  try {
+    // The padding is what makes it oversized; the day bucket is what makes the
+    // gate observable — a file of pure padding would parse into an empty
+    // ledger either way and prove nothing.
+    writeFileSync(file, JSON.stringify({
+      v: 1, hours: {}, models: {}, samples: [],
+      days: { [keyOfDay(Date.now())]: { total: 4, providers: { nvidia: { calls: 1, input: 1, output: 3 } }, models: {} } },
+      pad: 'x'.repeat(2_100_000),
+    }), 'utf8')
+    const snap = createUsageLedger({ file }).snapshot()
+    assert.equal(snap.hasData, false, 'a 2 MB file is not a ledger that grew')
+    assert.deepEqual(snap.days, [])
+    assert.deepEqual(snap.providers, [])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ledger: a day bucket missing its sub-objects still accumulates', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'og-ledger-'))
+  const file = join(dir, 'usage.json')
+  try {
+    // What a hand edit or an older writer leaves behind: a day with a total
+    // and no providers/models. record() used to throw a TypeError on it, the
+    // catch swallowed it, and the whole day's usage vanished without a signal.
+    writeFileSync(file, JSON.stringify({
+      v: 1, hours: {}, models: {}, samples: [],
+      days: { [keyOfDay(Date.now())]: { total: 5 } },
+    }), 'utf8')
+
+    const ledger = createUsageLedger({ file })
+    ledger.record({ provider: 'nvidia', model: 'm-a', ok: true, input: 100, output: 50 })
+    const snap = ledger.snapshot()
+    assert.equal(snap.recordFailures, 0, 'the record folded instead of throwing')
+    assert.equal(snap.grand.calls, 1, 'the new call lands')
+    const day = snap.days.find((d) => d.day === keyOfDay(Date.now()))
+    assert.equal(day.total, 155, 'the pre-existing total is kept and added to')
+    assert.equal(day.providers.nvidia.input, 100)
+    assert.equal(day.providers.nvidia.calls, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ledger: a hand-edited file cannot inject negative or shape-junk rows', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'og-ledger-'))
+  const file = join(dir, 'usage.json')
+  try {
+    writeFileSync(file, JSON.stringify({
+      v: 1,
+      days: {
+        'not-a-day': { total: 9, providers: {}, models: {} },
+        [keyOfDay(Date.now())]: { total: 7, providers: { nvidia: { input: true, output: -20, calls: '3' } }, models: {} },
+      },
+      hours: { nonsense: { total: 4, providers: {} } },
+      models: { 'nvidia::m-a': { input: true, output: -20, calls: '3' } },
+      samples: [
+        null, 42, 'text',
+        { at: 'yesterday', provider: 'nvidia', model: 'm-a', ok: true, input: 1, output: 1, ttftMs: null, tps: null },
+        { at: Date.now(), input: 1, output: 1 },
+        { at: Date.now(), provider: 'nvidia', model: 'm-a', ok: true, input: 3, output: 4, ttftMs: null, tps: null },
+      ],
+    }), 'utf8')
+
+    const snap = createUsageLedger({ file }).snapshot()
+    assert.deepEqual(snap.days.map((d) => d.day), [keyOfDay(Date.now())],
+      'a key that is not dayKey() output never survives the load')
+    assert.equal(snap.days[0].total, 7)
+    const nv = snap.days[0].providers.nvidia
+    assert.equal(nv.input, 0, 'a boolean is not a count')
+    assert.equal(nv.output, 0, 'a negative count is clamped')
+    assert.equal(nv.calls, 0, 'a numeric string is not a count')
+    const model = snap.models.find((m) => m.id === 'nvidia::m-a')
+    assert.equal(model.input, 0)
+    assert.equal(model.output, 0)
+    assert.equal(model.calls, 0)
+    assert.equal(snap.last.provider, 'nvidia', 'junk samples are dropped; the real one stays')
+    assert.equal(snap.last.output, 4)
+    assert.ok(snap.hours.every((h) => h.total === 0), 'hour buckets that are not hourKey() output do not survive either')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ledger: days retire at load, not only on the next record', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'og-ledger-'))
+  const file = join(dir, 'usage.json')
+  try {
+    const today = new Date()
+    const staleDay = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 200)
+    const staleHour = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 5, 9)
+    writeFileSync(file, JSON.stringify({
+      v: 1, models: {}, samples: [],
+      days: {
+        [keyOfDay(staleDay)]: { total: 4, providers: { nvidia: { calls: 1, input: 1, output: 3 } }, models: {} },
+        [keyOfDay(Date.now())]: { total: 9, providers: {}, models: {} },
+      },
+      hours: {
+        [`${keyOfDay(staleHour)}T09`]: { total: 4, providers: { nvidia: { calls: 1, input: 1, output: 3 } } },
+      },
+    }), 'utf8')
+
+    const snap = createUsageLedger({ file }).snapshot()
+    assert.deepEqual(snap.days.map((d) => d.day), [keyOfDay(Date.now())],
+      'a 200-day-old day is gone before anything is recorded')
+    // The only hour bucket left in the file is five days old. Had it survived,
+    // the chart would fall back to drawing it, because it is the latest day
+    // that has buckets.
+    assert.ok(snap.hours.every((h) => h.total === 0), 'so are hour buckets from a day the chart cannot draw')
+    assert.ok(snap.hours.every((h) => h.day === keyOfDay(Date.now())), 'the chart draws today, not the stale day')
+    assert.equal(snap.days[0].total, 9, 'the current day is untouched')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ledger: a fixed-name temp file left by an older run is swept at load', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'og-ledger-'))
+  const file = join(dir, 'usage.json')
+  try {
+    // Every instance used to write to `${file}.tmp`; two windows then raced
+    // to rename it and the loser's partial write won. The name is retired.
+    writeFileSync(`${file}.tmp`, '{"v":1,"days":{}}', 'utf8')
+    createUsageLedger({ file })
+    assert.equal(existsSync(`${file}.tmp`), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ── the two failure modes that must stay observable ───────────────────────
+
+test('ledger: one write failure recovers; only a run of them trips the breaker', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'og-ledger-'))
+  const file = join(dir, 'usage.json')
+  let ledger
+  try {
+    // A directory where the ledger file belongs: every attempt's rename hits
+    // it, which is exactly the EACCES/ENOSPC shape without needing permissions.
+    mkdirSync(file)
+    ledger = createUsageLedger({ file })
+    ledger.record({ provider: 'nvidia', model: 'm-a', ok: true, input: 1, output: 2 })
+
+    ledger.flush()
+    assert.equal(ledger.snapshot().writeFailures, 1)
+    assert.equal(ledger.snapshot().writable, true, 'a single failure is not a circuit breaker')
+    ledger.flush()
+    assert.equal(ledger.snapshot().writeFailures, 2)
+    assert.equal(ledger.snapshot().writable, true)
+    assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith('.tmp')), [],
+      'a failed rename leaves no orphaned temp file')
+
+    // The disk comes back: the run resets and the pending data is written.
+    rmSync(file, { recursive: true, force: true })
+    ledger.flush()
+    assert.equal(ledger.snapshot().writeFailures, 0, 'success resets the run')
+    assert.equal(ledger.snapshot().writable, true)
+    assert.ok(readFileSync(file, 'utf8').includes('"calls":1'))
+
+    // Three in a row is a disk that will not take the write; stop trying.
+    rmSync(file, { recursive: true, force: true })
+    mkdirSync(file)
+    ledger.record({ provider: 'nvidia', model: 'm-a', ok: true, input: 1, output: 2 })
+    for (let attempt = 1; attempt <= 3; attempt += 1) ledger.flush()
+    assert.equal(ledger.snapshot().writeFailures, 3)
+    assert.equal(ledger.snapshot().writable, false)
+  } finally {
+    ledger?.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ledger: a record that cannot fold is counted, not swallowed', () => {
+  ledgerIn((ledger) => {
+    const evil = { provider: 'nvidia', model: 'm-a', input: 1, get output() { throw new Error('boom') } }
+    ledger.record(evil)
+    const snap = ledger.snapshot()
+    assert.equal(snap.recordFailures, 1, 'the failure is observable through the snapshot')
+    assert.equal(snap.grand.calls, 0, 'and nothing half-landed')
+    ledger.record({ provider: 'nvidia', model: 'm-a', ok: true, input: 2, output: 3 })
+    assert.equal(ledger.snapshot().grand.calls, 1, 'the ledger keeps working afterwards')
+  })
+})
+
+test('ledger: a record after dispose is refused, and no timer re-arms', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'og-ledger-'))
+  const file = join(dir, 'usage.json')
+  try {
+    const ledger = createUsageLedger({ file })
+    ledger.record({ provider: 'nvidia', model: 'm-a', ok: true, input: 10, output: 20 })
+    ledger.dispose()
+    const onDisk = readFileSync(file, 'utf8')
+    assert.ok(onDisk.length > 0, 'dispose flushes what is pending')
+
+    ledger.record({ provider: 'nvidia', model: 'm-a', ok: true, input: 100, output: 200 })
+    assert.equal(ledger.snapshot().grand.calls, 1, 'a late record does not resurrect the ledger')
+    assert.equal(ledger.snapshot().grand.input, 10)
+
+    // Outwait the coalescing window: with the guard gone, the late record
+    // would have re-armed a timer and written this back to disk.
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    assert.equal(readFileSync(file, 'utf8'), onDisk, 'nothing was written after dispose')
+
+    ledger.dispose() // idempotent
+    ledger.flush()
+    assert.equal(readFileSync(file, 'utf8'), onDisk)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ── the injected clock ───────────────────────────────────────────────────
+
+test('ledger: midnight splits the buckets by the day each call started', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'og-ledger-'))
+  const file = join(dir, 'usage.json')
+  try {
+    const noon = new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate(), 12)
+    const midnight = new Date(noon.getFullYear(), noon.getMonth(), noon.getDate() + 1)
+    const ledger = createUsageLedger({ file, now: () => noon.getTime() })
+
+    ledger.record({ provider: 'nvidia', model: 'm-a', ok: true, input: 1, output: 2, at: midnight.getTime() - 1500, ttftMs: 300, decodeMs: 2000, decodeTokens: 10 })
+    ledger.record({ provider: 'nvidia', model: 'm-a', ok: true, input: 3, output: 4, at: midnight.getTime() + 1500 })
+    ledger.record({ provider: 'nvidia', model: 'm-a', ok: true, input: 5, output: 6 })
+
+    const snap = ledger.snapshot()
+    const before = keyOfDay(midnight.getTime() - 1500)
+    const after = keyOfDay(midnight.getTime() + 1500)
+    assert.equal(snap.day, keyOfDay(noon.getTime()), 'the day follows the injected clock')
+    assert.deepEqual(snap.days.map((d) => d.day).sort(), [before, after].sort())
+    assert.equal(snap.days.find((d) => d.day === before).total, 14, 'the call that started before midnight stays in that day')
+    assert.equal(snap.days.find((d) => d.day === before).models[0].calls, 2, 'so do the two calls that started there')
+    assert.equal(snap.days.find((d) => d.day === after).total, 7)
+    assert.equal(snap.today.providers.nvidia.calls, 2, 'the injected clock puts those two in "today"')
+    assert.equal(snap.hours[0].total, 7, 'the hour view draws the latest day that has buckets')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
