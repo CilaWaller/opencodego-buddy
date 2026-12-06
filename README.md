@@ -1,6 +1,6 @@
 # opencodego-buddy
 
-一个 DeepSeek Harness（DSH）插件，用探活让 `llm-pi-ai` 路由的模型清单保持诚实。
+一个 DeepSeek Harness（DSH）插件：**让你的 opencode-go / nvidia 可用模型列表保持最新**——按订阅模型逐个探活，把真正能对话的写回 `llm-pi-ai` 路由，并按计划自动刷新。
 
 打开 **设置 → 模型目录刷新**，一张卡片四个页签：
 
@@ -48,10 +48,12 @@ powershell -ExecutionPolicy Bypass -File .\INSTALL-Windows.ps1
 ## 开发
 
 ```sh
-npm test        # 63 项 node:test
+npm test        # node:test，含安装清单守卫（导入集合 ⊆ 拷贝清单 ⊆ files）
 ```
 
 测试覆盖状态分类、保留规则、条目合并、状态清理，以及双命名空间契约：两个方法表各自实现、Typert 清单 id 唯一、`$mount` 只调用一次、设置页注册早于挂载、中英文案完整、主题 token 存在。另有用量账本（窗口闸门、加权速率、脏输入不抛、状态往返）、`llm/stream` 包装器（经真实宿主半边驱动）、四个页签的顺序与归属、语言键与 CSS 类一致性，以及最小 React 运行时的渲染冒烟。
+
+`test/install-manifest.test.js` 守的是**分发与安装**这一侧：`index.js` / `nvidia.js` / `typert.host.js` / `client.js` 的相对导入必须同时出现在安装脚本的完整性清单与拷贝清单、以及 `package.json` 的 `files` 里；安装脚本不得再写死版本号、必须带 UTF-8 BOM；`files` 每条都在磁盘上，changelog 首条版本与 `package.json` 一致；分发文件不含本机绝对路径。它来自一次真实事故——1.10.0 新增 `usage-ledger.js` 时安装脚本没跟上，全新安装会因少一个文件而整个 bundle 解析失败。
 
 ## 结构
 

@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  安装 / 卸载 opencodego-buddy（DSH desktop profile）v1.9.2。
+  安装 / 卸载 opencodego-buddy（DSH desktop profile）。
 
 .USAGE
   安装：
@@ -38,6 +38,17 @@ if (-not (Test-Path -LiteralPath $pkgPath)) {
   throw "profile 缺少 package.json：$pkgPath"
 }
 Write-Host "目标 profile: $ProfileDir"
+
+# 版本号从安装包里的 package.json 读，脚本里不再硬编码——写死的版本号会随
+# 功能演进悄悄过期（上一个补丁版之前，这里一直停在更早的版本号上）。
+$pluginVersion = 'unknown'
+try {
+  $pluginVersion = (Get-Content -LiteralPath (Join-Path $src 'package.json') -Raw -Encoding UTF8 |
+    ConvertFrom-Json).version
+} catch {
+  throw "无法读取 $src\package.json 的 version 字段：$($_.Exception.Message)"
+}
+Write-Host "插件版本: $pluginVersion"
 
 # DSH 自带的 node/pnpm（用于 pnpm install 与无损改写 package.json）
 $rtBase = Join-Path $env:USERPROFILE '.dsh\dsh-runtimes\dsh-primary-runtime\dependencies'
@@ -145,7 +156,8 @@ if ($Uninstall) {
 # 1) 校验安装包完整
 $required = @(
   'package.json', 'index.js', 'client.js', 'typert.host.js', 'methods.js',
-  'nvidia.js', 'nv-methods.js', 'cordis.patch.yml', 'icon.svg'
+  'nvidia.js', 'nv-methods.js', 'usage-ledger.js', 'cordis.patch.yml', 'icon.svg',
+  'LICENSE'
 )
 foreach ($name in $required) {
   if (-not (Test-Path -LiteralPath (Join-Path $src $name))) {
@@ -157,10 +169,15 @@ foreach ($name in $required) {
 $manifest = Get-Content -LiteralPath (Join-Path $src 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 foreach ($pattern in $manifest.files) {
   # files 里的 glob 只需检查存在性；文档/语言包这类整目录复制即可。
-  $hit = Get-ChildItem -LiteralPath $src -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -like ($pattern -replace '.*', '') }
   if ($pattern -notmatch '\*' -and -not (Test-Path -LiteralPath (Join-Path $src $pattern))) {
     throw "package.json 的 files 声明了 $pattern，但安装包里没有它。"
+  }
+}
+# 拷贝清单必须覆盖运行时导入集合（test/install-manifest.test.js 也守这件事）：
+# index.js 静态导入 usage-ledger.js，漏拷它会让整个 bundle 解析失败。
+foreach ($name in $required) {
+  if ($files -notcontains $name) {
+    throw "拷贝清单漏了运行时文件 $name（在完整性清单里但不会复制）。"
   }
 }
 
@@ -168,8 +185,8 @@ foreach ($pattern in $manifest.files) {
 $districts = @('docs', 'locale')
 $files = @(
   'package.json', 'index.js', 'client.js', 'typert.host.js', 'methods.js',
-  'nvidia.js', 'nv-methods.js', 'cordis.patch.yml', 'icon.svg',
-  'INSTALL-Windows.ps1', 'INSTALL.md'
+  'nvidia.js', 'nv-methods.js', 'usage-ledger.js', 'cordis.patch.yml', 'icon.svg',
+  'INSTALL-Windows.ps1', 'INSTALL.md', 'LICENSE'
 ) | Where-Object { Test-Path -LiteralPath (Join-Path $src $_) }
 
 New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null

@@ -7,6 +7,8 @@ nvidia-buddy-state.json
 # Build / packaging leftovers
 *.bak
 *.tmp
+*.zip
 node_modules/
 .pkgtmp/
 .scratch/
+.build-tmp/

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.10.2
+
+### 修复：安装脚本漏拷 `usage-ledger.js`——全新安装必坏的回归
+
+- 1.10.0 新增 `usage-ledger.js`（用量账本），`index.js` 静态导入它，但安装脚本的完整性清单与拷贝清单都没更新：自包含 zip 解压后安装，profile 里缺这个文件，整个 bundle 解析失败，**设置页根本不出现**。zip 内容和 `package.json` 的 `files` 都是对的，只有安装这一跳会静默漏掉——`$required` 校验的是「包里有没有」，不是「拷不拷」。
+- `$required` 与 `$files` 都补上 `usage-ledger.js` 与 `LICENSE`；安装脚本新增「拷贝清单必须覆盖运行时文件」的自校验。
+- `package.json` 的 `files` 显式声明 `package.json` / `INSTALL-Windows.ps1` / `INSTALL.md` / `LICENSE`（此前只靠打包脚本补齐）。
+- 版本号不再写死在脚本 Synopsis 里，改为安装时从 `package.json` 读——那里之前一直停在更早的版本号。
+
+### 新增守卫：`test/install-manifest.test.js`
+
+把三张清单钉在一起，防再次漂移：`index.js` / `nvidia.js` / `typert.host.js` / `client.js` 的相对导入必须同时出现在安装脚本的完整性清单、拷贝清单与 `package.json.files` 里；`files` 每条都在磁盘上；changelog 首条版本与 `package.json` 一致；安装脚本带 UTF-8 BOM 且不含写死的版本号；分发文件不含本机绝对路径。已做阴性对照：把 `usage-ledger.js` 从拷贝名单里删掉，「导入 ⊆ 拷贝清单」必须 FAIL，还原后全绿。
+
+### 介绍
+
+统一为「让你的 opencode-go / nvidia 可用模型列表保持最新」：`package.json`、`locale` 双语、`README`、`INSTALL.md`、`awesome-entry.yml`。
+
 ## 1.10.1
 
 ### 用量页：日历改成柱状图，删掉「今日失败」
