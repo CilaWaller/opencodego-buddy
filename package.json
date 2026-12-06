@@ -1,6 +1,6 @@
 {
   "name": "opencodego-buddy",
-  "version": "1.10.2",
+  "version": "1.11.0",
   "private": true,
   "description": "让你的 opencode-go / nvidia 可用模型列表保持最新：按订阅模型逐个探活，把真正能对话的写回 llm-pi-ai 路由，支持自动刷新计划；同一张设置卡里还有会话头注入与本地用量账本（真实对话 token 与实测解码速度，不向上游多发任何请求）。",
   "type": "module",

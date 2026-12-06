@@ -68,6 +68,8 @@ typert.host.js      合并后的 Typert 清单
 cordis.patch.yml    bundle 插入行
 locale/ docs/ icon.svg / assets/   本地化、文档、图标（assets 是市场卡片位图）
 awesome-entry.yml   awesome-dsh-plugin 收录条目草稿
+scripts/            打包与发布校验：pack.cjs（zip，含导入集合前置校验）、verify.cjs（发布门禁）、add-bom.cjs（.ps1 的 UTF-8 BOM）
+test/                node:test，含安装清单守卫与最小 React 运行时渲染冒烟
 ```
 
 ## 许可

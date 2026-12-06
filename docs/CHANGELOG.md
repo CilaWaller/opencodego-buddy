@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.11.0
+
+### 健壮性：三处"静默失效"改成"可见且可恢复"
+
+**用量账本（usage-ledger.js）**
+
+- load 读版本闸门（`v` 不符整体作废）并加 2MB 体积上限，与 index.js / nvidia.js 的持久化口径一致——此前 `VERSION` 每次写盘却从不读取。
+- 载入的 day/hour 桶归一成完整形状：形状不完整的文件此前让 `record()` 在内部抛 TypeError 并被 `catch` 吞掉——**当天用量全部丢失，页面只显示"停在昨天"，无任何信号**。
+- 写失败熔断改为可恢复（连续失败才跳闸、成功即复位）；新增 `disposed` 标志，dispose 之后迟到的 `record()` 不再重新武装计时器并落盘；临时文件带 `process.pid` 后缀，load 时清扫旧版定名 tmp。
+- `prune()` 提前到 load，闲置账本不再显示超过 120 天的日桶；`MAX_DAYS` / `MAX_HOUR_DAYS` 改为"年龄优先 + 数量兜底"；`readRow` 钳制负数，手工改坏的文件无法注入负 token；无法折叠的记录改为计数而不是静默吞掉。
+- `options.now` 落实为可注入时钟，跨午夜分桶变成可测的，并注明"按调用开始时刻分桶"是刻意选择。
+
+**宿主半边（index.js / nvidia.js）**
+
+- NVIDIA 探活获得取消语义：每轮 run 一个 AbortController，信号与超时合并，worker 循环与 run 出口检查 disposed 早退，persist 前最后一道检查；`mountNvidia` 返回 dispose 并由 index.js 挂进同一个 `ctx.effect`——卸载后不再有"已 dispose 的插件又写一次配置"的窗口。
+- 方法表漂移守卫活过来：`mountNvidia` 用 `NV_METHODS` 真算 missing（此前硬编码 `missing: []`），index.js 里导入后未使用的 `NV_METHODS` 一并清掉。
+- `PKG_VERSION` 兜底改 `'unknown'`：读不到 package.json 时不再谎报一个差了 major 的版本号。
+- `llm/stream` 记账钩子：`record` 外包 try/catch（钩子异常绝不回灌主链路）；同步可迭代结果有兜底、不可记账形态记一次 warn；usage 帧改为"`chunk.usage` 对象 ∪ type 含 usage"的并集识别，pi-ai 改形态不会再出现"有调用无 token"。
+- 持久化从粘滞熔断改为可恢复（失败记时间戳、每次重试、成功清零、一次 outage 只记一条日志），tmp 名带 `process.pid`，rename 失败清 tmp。
+- `sleep(ms, signal)` 可中断；注释写明探测间隔是每 worker 节流、聚合并发仍为 6 / 5。
+- interval 计划拆成 `armedAt`（起算基准）与 `lastFiredAt`（上次完成）：interval 跑到 90 秒不再把下次推迟到"完成时刻 + interval"，时钟回拨只推迟不丢失；`nextFireInfo` 把过去时刻报成 `soon` 的边界修掉；`weekdays` 空数组成为合法态，"清空周历"不再是无声的无效操作。
+- nit：`NVIDA` → `NVIDIA` 拼写、`modelsSignature` 字符串/对象条目归一、`classifyStatus` 的 auth kind 补注释、`status()` 的 `lastRun` 改复制、删掉无人使用的 default export。
+
+**浏览器半边（client.js）**
+
+- status 轮询：连续 5 次失败后停止轮询并显示"宿主服务不可用 + 重试按钮"——不再把宿主挂了显示成永远"待命"并每 3s 无限重敲。
+- 额度轮询首次失败记 error（不再把"拉取失败"显示成"暂无数据"）；用量页先判 error 再判空态，错误不再被降级成"还没有记录"。
+- 四类轮询统一指数退避（60s 封顶）。
+- 清掉恒为 `true` 的死参数 `active`；`data.days` 三处补 `Array.isArray` 防护（畸形负载画空图表而不是白屏）；`setSchedule` 失败回滚乐观值；补上缺失的 `pulse` 图标；删掉 ZH/EN 各 19 个两侧均未读取的死键（125/125 对齐）。
+- 文件头注释改成与实际一致的表述：3s 待命、窗口隐藏只把 panel 级轮询放慢到 6s、未挂载的 tab 不轮询。
+
+### 测试
+
+80 → **137 项**：usage-ledger 16→26；新增 host-schedule / host-llm-stream / host-persist / host-persist-recovery 共 37 项；nvidia +9；pages 16→26（含最小 React 运行时的渲染冒烟：unmount 停轮询、可控时钟验证退避与停止）；i18n-css 6→8（多类名逐个校验、死键 sweep）。每批修复都配了阴性对照：临时改坏→断言精确 FAIL→还原→逐字节一致。
+
 ## 1.10.2
 
 ### 修复：安装脚本漏拷 `usage-ledger.js`——全新安装必坏的回归
