@@ -156,8 +156,8 @@ if ($Uninstall) {
 # 1) 校验安装包完整
 $required = @(
   'package.json', 'index.js', 'client.js', 'typert.host.js', 'methods.js',
-  'nvidia.js', 'nv-methods.js', 'usage-ledger.js', 'cordis.patch.yml', 'icon.svg',
-  'LICENSE'
+  'nvidia.js', 'nv-methods.js', 'usage-ledger.js', 'hybrid.js', 'hybrid-methods.js',
+  'cordis.patch.yml', 'icon.svg', 'LICENSE'
 )
 foreach ($name in $required) {
   if (-not (Test-Path -LiteralPath (Join-Path $src $name))) {
@@ -185,8 +185,8 @@ foreach ($name in $required) {
 $districts = @('docs', 'locale')
 $files = @(
   'package.json', 'index.js', 'client.js', 'typert.host.js', 'methods.js',
-  'nvidia.js', 'nv-methods.js', 'usage-ledger.js', 'cordis.patch.yml', 'icon.svg',
-  'INSTALL-Windows.ps1', 'INSTALL.md', 'LICENSE'
+  'nvidia.js', 'nv-methods.js', 'usage-ledger.js', 'hybrid.js', 'hybrid-methods.js',
+  'cordis.patch.yml', 'icon.svg', 'INSTALL-Windows.ps1', 'INSTALL.md', 'LICENSE'
 ) | Where-Object { Test-Path -LiteralPath (Join-Path $src $_) }
 
 New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null

@@ -7,18 +7,18 @@ const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 
 // ── tab structure ────────────────────────────────────────────────────────
 
-test('pages: four tabs, in the order of use', () => {
+test('pages: five tabs, in the order of use', () => {
   const ids = [...client.matchAll(/\{ id: '(\w+)', label: T\.(\w+) \}/g)].map((m) => m[1])
-  assert.deepEqual(ids, ['log', 'nvidia', 'refresh', 'usage'])
+  assert.deepEqual(ids, ['log', 'nvidia', 'hybrid', 'refresh', 'usage'])
 })
 
 test('pages: the log page opens first', () => {
   assert.match(client, /useState\('log'\)/)
 })
 
-test('pages: no tab ids survive from the old five-tab layout', () => {
+test('pages: no tab ids survive from the old four-tab layout', () => {
   assert.deepEqual([...client.matchAll(/\{ id: '(\w+)', label:/g)].map((m) => m[1]),
-    ['log', 'nvidia', 'refresh', 'usage'])
+    ['log', 'nvidia', 'hybrid', 'refresh', 'usage'])
 })
 
 // ── what each page carries ───────────────────────────────────────────────
@@ -72,10 +72,21 @@ test('nvidia page: the rate column reads as history, not as this run', () => {
   assert.match(client, /History, not this run/)
 })
 
-test('usage page: both routes are named before any number', () => {
+test('usage page: every route the ledger reports is named before any number', () => {
+  // The cards used to be a hardcoded pair, so the third route the host now
+  // watches (hybrid) would have had nowhere to appear. They are derived from
+  // the ledger's own rows instead, and each id is named in the reader's
+  // language before a number is printed.
   assert.match(client, /T\.usageRouteOg/)
   assert.match(client, /T\.usageRouteNv/)
-  assert.match(client, /const routeCards = \[ROUTE_OG, NV_ROUTE\]\.map/)
+  assert.match(client, /T\.usageRouteHybrid/)
+  assert.match(client, /const routeCards = routeIds\.map/)
+  // No hardcoded pair survives: an id this build does not know still renders
+  // (as its raw name), so the list can never be a closed set.
+  assert.doesNotMatch(client, /\[ROUTE_OG, NV_ROUTE\]/)
+  assert.match(client, /const routeName = \(id\) =>/)
+  // The hybrid card says why its own number is not a duplicate.
+  assert.match(client, /T\.usageRouteHybridNote/)
 })
 
 test('usage page: the ledger method is the only data source', () => {
@@ -211,6 +222,95 @@ test('pages: the schedule page carries no route buttons', () => {
   assert.doesNotMatch(client, /tab === 'log' \|\| tab === 'refresh'/)
   // The status line still follows the tab, which is what the header says.
   assert.match(client, /const onNvidia = tab === 'nvidia'/)
+})
+
+// ── hybrid page: one action, no poller, four host paths ────────────────────
+
+test('hybrid page: the new-combo button lives in the card header, on that tab only', () => {
+  // Same slot as the log page's refresh and the NVIDIA page's probe: one
+  // primary action per tab, in the row it belongs to.
+  assert.match(client, /const onHybrid = tab === 'hybrid'/)
+  assert.match(client, /: onHybrid\n\s+\? h\('div', \{ className: 'ogr-headActions' \}/)
+  // The caption on the button follows the state it toggles, so the same
+  // button both opens and closes the form.
+  assert.match(client, /hybForm \? T\.hybCollapse : T\.hybNew/)
+  // It is client state: opening a form must not spend a host request.
+  assert.match(client, /const \[hybForm, setHybForm\] = useState\(false\)/)
+  // Nothing else grows a header action: the refresh and usage pages still
+  // carry none.
+  assert.doesNotMatch(client, /tab === 'usage' \|\|/)
+  // The hybrid page is mounted only while visible, like the others.
+  assert.match(client, /onHybrid \? h\(HybridPage, \{/)
+})
+
+test('hybrid page: the page polls nothing — a combo changes only when written here', () => {
+  // The other four pages poll because something moves without the reader
+  // (refresh progress, probe progress, ledger traffic, quota windows). A combo
+  // is written by this page and by nothing else, and every mutation re-reads
+  // the list on the way back, so a timer would only spend requests re-reading
+  // what the reader just wrote. The page is deliberately not a poller.
+  const body = functionBody('HybridPage')
+  assert.match(body, /void read\(\)/, 'the one read happens on entry')
+  assert.doesNotMatch(body, /window\.setTimeout/, 'no timer is armed at all')
+  assert.doesNotMatch(body, /pollDelay\(/, 'and no backoff ladder for one that does not exist')
+  // Every write that does not carry the fresh state back re-reads, which is
+  // what replaces polling. The flags answer with both values, so they patch
+  // the snapshot in hand instead of spending a second read.
+  assert.equal([...body.matchAll(/await read\(\)/g)].length, 3,
+    'save, remove and setActive all refresh the list')
+  // The flags answer a click from their own state, never by mutating the
+  // host's snapshot: a read still in flight would land on top of an
+  // optimistic value and quietly undo it.
+  assert.match(body, /const \[flags, setFlags\] = useState/)
+  assert.doesNotMatch(body, /setData\(\(prev\) => \(\{ \.\.\.prev, \.\.\./)
+  assert.match(body, /setFlags\(previous\)/, 'a refusal rolls the flag back')
+})
+
+test('hybrid page: the four host paths are positional, never a wrapped object', () => {
+  // The gateway maps parameters by index, so `save({...})` is right and
+  // `save({ profile: {...} })` is rejected at the host boundary after passing
+  // every client check.
+  assert.match(client, /hybApi\(\)\.save\(draft\)/)
+  assert.match(client, /hybApi\(\)\.remove\(name\)/)
+  assert.match(client, /hybApi\(\)\.setActive\(name\)/)
+  assert.match(client, /hybApi\(\)\.setFlags\(next\.injectPrompt, next\.exposeTool\)/)
+  assert.doesNotMatch(client, /hybApi\(\)\.save\(\{ profile:/)
+  // The two booleans are handed over positionally, by the gateway's mapping.
+  assert.match(client, /Both flags are positional/)
+  // The hybrid host answers with the result itself, not the Remote envelope:
+  // going through `unwrap` would read `{ok:true,…}` as a wrapper and hand
+  // back a `.value` that does not exist, so every successful save would look
+  // like an empty answer.
+  assert.match(client, /const hybResult = \(result, what\) =>/)
+  assert.doesNotMatch(client, /unwrap\(await hybApi\(\)\.(save|remove|setActive|setFlags)\(/)
+  const body = functionBody('HybridPage')
+  assert.match(body, /hybResult\(await hybApi\(\)\.save\(draft\)/)
+  assert.match(body, /hybResult\(await hybApi\(\)\.setFlags\(/)
+})
+
+test('hybrid page: a rejected save is printed on the form, not swallowed', () => {
+  // The host validates name uniqueness, a planner and a reviewer for the
+  // review mode. A reader who cannot see why the save failed cannot fix it.
+  const body = functionBody('HybridPage')
+  assert.match(body, /hybResult\(await hybApi\(\)\.save\(draft\), 'save'\)/)
+  // The host's `{ok:false, error}` is raised, not folded into a boolean that
+  // the form would then have to guess about.
+  assert.match(client, /const hybResult = \(result, what\) => \{[\s\S]*?if \(result && result\.ok === false\) throw new Error/)
+  assert.match(body, /setFormError\(e && e\.message \? e\.message : String\(e\)\)/)
+  assert.match(body, /formError \? h\('p', \{ className: 'ogr-hybError' \}, formError\)/)
+  // And nothing is closed on the way out: the reader keeps the draft.
+  assert.doesNotMatch(body, /catch \{[\s\S]{0,80}setDraft\(null\)/)
+})
+
+test('hybrid page: the third namespace is declared once and reported like the others', () => {
+  assert.match(client, /const HYB_NS = 'hybpanel'/)
+  assert.match(client, /const hybApi = \(\) =>/)
+  // All three namespaces travel in ONE contribution: two `$mount` calls under
+  // one package name fail and take the whole panel with them.
+  assert.match(client, /\.\.\.REMOTE_CONTRIBUTION\.hybrid,/)
+  // The host/client drift check covers it too, or a stale host answers 404
+  // with no explanation.
+  assert.match(client, /report\(HYB_NS, REMOTE_CONTRIBUTION\.hybrid\.map/)
 })
 
 // ── render smoke tests over a minimal React runtime ───────────────────────
@@ -423,6 +523,44 @@ function remoteStubs() {
         models: [{ id: 'nvidia/m-a', kind: 'ok', ms: 320, status: 200, inConfig: true, note: '' }],
       }),
       refresh: async () => ({ started: true }),
+    },
+    'remote.hybpanel': {
+      status: async () => ({
+        profiles: [
+          {
+            name: 'deep-research', title: '深度研究', description: 'Planner 定问题，executor 收证据',
+            mode: 'plan-execute-review', active: true,
+            planner: 'opencode-go/gpt-5', executor: 'nvidia/m-a @high',
+            reviewer: '(未设置)', hasReviewer: false, hasExecutor: true,
+          },
+          {
+            name: 'code-plan', title: '代码计划', description: '',
+            mode: 'plan-then-execute', active: false,
+            planner: 'nvidia/m-b', executor: '(未设置)',
+            reviewer: '(未设置)', hasReviewer: false, hasExecutor: false,
+          },
+        ],
+        active: 'deep-research',
+        injectPrompt: true,
+        exposeTool: false,
+        models: [
+          { provider: 'hybrid', id: 'deep-research', name: '深度研究', description: '' },
+          { provider: 'hybrid', id: 'code-plan', name: '代码计划', description: '' },
+        ],
+        route: { provider: 'hybrid', modelPrefix: 'hybrid/' },
+      }),
+      routes: async () => ({
+        groups: [
+          { provider: 'opencode-go', models: [{ id: 'gpt-5', name: 'GPT-5' }, { id: 'gpt-5-mini' }] },
+          { provider: 'nvidia', models: [{ id: 'm-a', name: 'Model A' }, { id: 'm-b' }] },
+        ],
+      }),
+      save: async (profile) => ({ ok: true, profile: { name: profile.name, title: profile.name } }),
+      remove: async () => ({ ok: true, active: 'code-plan' }),
+      setActive: async (name) => ({ ok: true, active: name }),
+      setFlags: async (injectPrompt, exposeTool) => ({
+        ok: true, injectPrompt: injectPrompt !== false, exposeTool: exposeTool !== false,
+      }),
     },
   }
 }
@@ -789,4 +927,467 @@ test('refresh page: a schedule that will not save rolls the optimistic value bac
   assert.equal(auto().props['aria-checked'], before, 'the failed save is rolled back')
   const text = printed(runtime)
   assert.ok(text.includes('HTTP 500'), 'the failure is reported')
+})
+
+test('hybrid page: the combos render with their routes, and the page asks nothing on a timer', async () => {
+  const counts = {}
+  const { runtime, root, flush } = await loadPanel(counts)
+  await settle()
+  runtime.assertClean('on the log page')
+  // Nothing reads the hybrid namespace before the tab is opened: an unmounted
+  // page must not cost the host a request.
+  assert.equal(counts['remote.hybpanel.status'], undefined, 'the hybrid page is not mounted')
+
+  clickTab(root, '混合')
+  await settle()
+  runtime.assertClean('the hybrid page')
+  const printedOnce = printed(runtime)
+
+  // What the row carries: the title, the model id the host will expose, the
+  // mode, the three-route chain, and the marker on the active combo.
+  assert.ok(printedOnce.includes('深度研究'), 'the combo title is printed')
+  assert.ok(printedOnce.includes('hybrid/deep-research'), 'the exposed model id is printed')
+  assert.ok(printedOnce.includes('规划-执行-复核'), 'the mode is printed')
+  assert.ok(printedOnce.includes('planner'), 'the chain names the planner step')
+  assert.ok(printedOnce.includes('planner opencode-go/gpt-5'), 'the planner route is printed')
+  assert.ok(printedOnce.includes('executor nvidia/m-a @high'), 'the executor route is printed')
+  assert.ok(printedOnce.includes('reviewer 未设置'), 'an unset route says so in place')
+  assert.ok(printedOnce.includes('当前'), 'the active combo is marked')
+  // The host reports hasExecutor/hasReviewer, and the row must not print an
+  // unset step as if it were configured.
+  assert.ok(printedOnce.includes('executor 未设置'), 'code-plan has no executor route')
+  assert.doesNotMatch(printedOnce, /NaN|undefined|\[object/, 'no placeholder leaks')
+
+  // One read on entry, then nothing. Stepping the clock adds no request, which
+  // is the whole guarantee: a page that re-read on a timer would look alive
+  // while telling the reader nothing new.
+  const reads = counts['remote.hybpanel.status']
+  assert.ok(reads >= 1, 'the page reads once on mount')
+  flush(); await settle()
+  flush(); await settle()
+  assert.equal(counts['remote.hybpanel.status'], reads, 'a mounted hybrid page polls nothing')
+
+  // And the route catalog is not fetched either until a form opens: it is
+  // llm.listModels host-side, and a reader who never opens the form never
+  // pays for it.
+  assert.equal(counts['remote.hybpanel.routes'], undefined, 'no catalog read on entry')
+
+  // Switching away unmounts it, so a return costs one fresh read rather than
+  // a second live timer.
+  clickTab(root, '日志')
+  await settle()
+  flush(); await settle()
+  assert.equal(counts['remote.hybpanel.status'], reads, 'an unmounted hybrid page polls nothing')
+})
+
+test('hybrid page: the new-combo button sits in the header, and only there', async () => {
+  const counts = {}
+  const { runtime, root, flush } = await loadPanel(counts)
+  await settle()
+
+  // Every button that is not a tab selector.
+  const buttons = () => collect(root.output, (node) => {
+    if (node.type === 'button' && node.props && node.props.role !== 'tab') return [node]
+    return []
+  })
+
+  assert.ok(!buttons().some((b) => includesText(b, '+ 新建')), 'the log page offers no new-combo button')
+  clickTab(root, '混合')
+  await settle()
+  runtime.assertClean('the hybrid page')
+  const before = counts['remote.hybpanel.status']
+  const newBtn = buttons().find((b) => includesText(b, '+ 新建'))
+  assert.ok(newBtn, 'the header offers the new-combo action')
+  // It is the card header's action slot, the same row the probe button uses.
+  assert.ok(collect(root.output, (node) => {
+    if (node.type === 'div' && node.props && node.props.className === 'ogr-headActions') return [node]
+    return []
+  }).length === 1, 'exactly one header action row is rendered')
+  assert.equal(printed(runtime).includes('附加说明'), false, 'the form is closed before the click')
+
+  // Opening it is pure client state: the same read count, and the form is on
+  // screen with the route catalog behind it.
+  newBtn.props.onClick()
+  await settle()
+  runtime.assertClean('after opening the form')
+  assert.equal(counts['remote.hybpanel.status'], before, 'opening the form spends no request')
+  assert.ok(printed(runtime).includes('附加说明'), 'the form is open')
+  assert.ok(printed(runtime).includes('保存'), 'the save button is offered')
+  await settle()
+  assert.ok(counts['remote.hybpanel.routes'] >= 1, 'the catalog is fetched the first time')
+
+  // The same button closes it, and the caption follows the state.
+  const closeBtn = buttons().find((b) => includesText(b, '收起'))
+  assert.ok(closeBtn, 'the open form offers a way back')
+  closeBtn.props.onClick()
+  await settle()
+  runtime.assertClean('after closing the form')
+  assert.equal(printed(runtime).includes('附加说明'), false, 'the form is closed again')
+
+  // The other pages never grow the button: a header action belongs to the tab
+  // it acts on.
+  for (const label of ['NVIDIA', '刷新', '用量']) {
+    clickTab(root, label)
+    await settle()
+    assert.ok(!buttons().some((b) => includesText(b, '+ 新建')), `${label} carries no new-combo button`)
+  }
+  flush(); await settle()
+  runtime.assertClean('after visiting every tab')
+})
+
+test('hybrid page: saving calls the host positionally, then collapses and refreshes', async () => {
+  const counts = {}
+  let savedPayload = null
+  const { runtime, root, flush } = await loadPanel(counts, (remotes) => {
+    remotes['remote.hybpanel'].save = async (profile) => {
+      savedPayload = profile
+      return { ok: true, profile: { name: profile.name, title: profile.name } }
+    }
+  })
+  await settle()
+  clickTab(root, '混合')
+  await settle()
+  runtime.assertClean('the hybrid page')
+
+  const buttons = () => collect(root.output, (node) => {
+    if (node.type === 'button' && node.props && node.props.role !== 'tab') return [node]
+    return []
+  })
+  buttons().find((b) => includesText(b, '+ 新建')).props.onClick()
+  await settle()
+  runtime.assertClean('with the form open')
+
+  // Fill the three fields that decide whether the host accepts the combo: a
+  // name and a planner route. Both are plain controlled inputs, so setting
+  // the value through the change handler is exactly what a keystroke does.
+  const inputs = () => collect(root.output, (node) => {
+    if (node.type === 'input' && node.props && typeof node.props.onChange === 'function') return [node]
+    return []
+  })
+  const byLabel = (fragment) => inputs().find((n) => String(n.props['aria-label'] || '').includes(fragment))
+  const name = byLabel('组合名')
+  assert.ok(name, 'the name field is on the form')
+  name.props.onChange({ target: { value: 'my-combo' } })
+  await settle()
+  const plannerProvider = byLabel('provider')
+  assert.ok(plannerProvider, 'the planner provider field is on the form')
+  plannerProvider.props.onChange({ target: { value: 'opencode-go' } })
+  await settle()
+  const plannerModel = byLabel('model')
+  assert.ok(plannerModel, 'the planner model field is on the form')
+  plannerModel.props.onChange({ target: { value: 'gpt-5' } })
+  await settle()
+  runtime.assertClean('after typing')
+
+  // The mode radios exist and pick the review mode, which is the one the host
+  // refuses without a reviewer.
+  const radios = () => collect(root.output, (node) => {
+    if (node.type === 'input' && node.props && node.props.type === 'radio') return [node]
+    return []
+  })
+  assert.equal(radios().length, 2, 'the two modes are offered')
+  radios()[1].props.onChange()
+  await settle()
+
+  const saveBtn = buttons().find((b) => includesText(b, '保存'))
+  assert.ok(saveBtn, 'the save button is on the form')
+  const readsBefore = counts['remote.hybpanel.status']
+  saveBtn.props.onClick()
+  await settle()
+  runtime.assertClean('after saving')
+
+  assert.equal(counts['remote.hybpanel.save'], 1, 'the host save method is called once')
+  // Positional, by the gateway's index mapping: the payload IS the profile,
+  // never a wrapper object around it, which the gateway would reject at the
+  // host boundary after every client check had already passed.
+  const sent = await savedPayload
+  assert.ok(sent, 'the payload was captured')
+  assert.equal(sent.name, 'my-combo', 'the typed name is sent')
+  assert.equal(sent.mode, 'plan-execute-review', 'the picked mode is sent')
+  assert.equal(sent.planner.provider, 'opencode-go', 'the planner provider is sent as a field')
+  assert.equal(sent.planner.model, 'gpt-5', 'the planner model is sent as a field')
+  assert.deepEqual(Object.keys(sent).sort(),
+    ['__original', 'description', 'executor', 'instructions', 'mode', 'name', 'planner', 'reviewer', 'title'].sort(),
+    'the payload is the profile itself, with the original name for an edit')
+
+  // Success collapses the form and re-reads the list: the host returns the
+  // saved row only, so the fresh state comes from a second status read.
+  assert.ok(!printed(runtime).includes('附加说明'), 'the form collapses after a save')
+  assert.ok(counts['remote.hybpanel.status'] > readsBefore, 'the list is re-read')
+  flush(); await settle()
+  runtime.assertClean('after the save settles')
+})
+
+test('hybrid page: a rejected save is printed on the form, and the draft survives', async () => {
+  const { runtime, root } = await loadPanel({}, (remotes) => {
+    // Exactly the host's verdict for a duplicate name: the check this page
+    // refuses to swallow, because a reader who cannot see it cannot fix it.
+    remotes['remote.hybpanel'].save = async () => ({ ok: false, error: '组合名已存在：my-combo' })
+  })
+  await settle()
+  clickTab(root, '混合')
+  await settle()
+  runtime.assertClean('the hybrid page')
+
+  const buttons = () => collect(root.output, (node) => {
+    if (node.type === 'button' && node.props && node.props.role !== 'tab') return [node]
+    return []
+  })
+  buttons().find((b) => includesText(b, '修改')).props.onClick()
+  await settle()
+  runtime.assertClean('editing a row')
+
+  // Type a name that the host will reject, so the failure is a real one.
+  const name = collect(root.output, (node) => {
+    if (node.type === 'input' && node.props && node.props['aria-label'] === '组合名') return [node]
+    return []
+  })[0]
+  assert.ok(name, 'the name field is on the form')
+  name.props.onChange({ target: { value: 'my-combo' } })
+  await settle()
+
+  buttons().find((b) => includesText(b, '保存')).props.onClick()
+  await settle()
+  runtime.assertClean('after the rejected save')
+
+  const text = printed(runtime)
+  assert.ok(text.includes('组合名已存在：my-combo'), 'the host error is printed verbatim')
+  // The form stays open with the draft in it: closing it would throw away the
+  // work the reader just did and hide the thing they have to change.
+  assert.ok(text.includes('附加说明'), 'the form stays open')
+  assert.ok(text.includes('my-combo') || text.includes('深度研究'), 'a row is still listed')
+})
+
+test('hybrid page: delete asks first, and cancelling costs no host call', async () => {
+  const counts = {}
+  const { runtime, root, flush } = await loadPanel(counts)
+  await settle()
+  clickTab(root, '混合')
+  await settle()
+  runtime.assertClean('the hybrid page')
+  const buttons = () => collect(root.output, (node) => {
+    if (node.type === 'button' && node.props && node.props.role !== 'tab') return [node]
+    return []
+  })
+
+  // First click only arms the confirmation: a deletion must not be one reflex
+  // away from losing a combo.
+  buttons().find((b) => includesText(b, '删除')).props.onClick()
+  await settle()
+  runtime.assertClean('armed for deletion')
+  assert.equal(counts['remote.hybpanel.remove'], undefined, 'arming costs no host call')
+  const armed = printed(runtime)
+  assert.ok(armed.includes('确认删除'), 'the row asks the question')
+  assert.ok(armed.includes('确认删除 deep-research') || armed.includes('确认删除 code-plan'),
+    'the question names the combo')
+
+  // Cancelling closes it and leaves the list alone.
+  const cancel = buttons().find((b) => includesText(b, '取消'))
+  assert.ok(cancel, 'the confirmation offers a way out')
+  const removesBefore = counts['remote.hybpanel.remove']
+  cancel.props.onClick()
+  await settle()
+  flush(); await settle()
+  assert.equal(counts['remote.hybpanel.remove'], removesBefore, 'cancelling deletes nothing')
+  assert.ok(!printed(runtime).includes('确认删除'), 'the confirmation is gone')
+
+  // Confirming really does call the host, once, and re-reads the list.
+  const removes = counts['remote.hybpanel.remove'] || 0
+  const rowsBefore = counts['remote.hybpanel.status']
+  buttons().find((b) => includesText(b, '删除')).props.onClick()
+  await settle()
+  buttons().find((b) => includesText(b, '确认删除')).props.onClick()
+  await settle()
+  runtime.assertClean('after deleting')
+  assert.equal(counts['remote.hybpanel.remove'], removes + 1, 'the host remove method is called once')
+  assert.ok(counts['remote.hybpanel.status'] > rowsBefore, 'the list is re-read afterwards')
+})
+
+test('hybrid page: setting a combo active calls the host with its name', async () => {
+  const counts = {}
+  const seen = []
+  const { runtime, root, flush } = await loadPanel(counts, (remotes) => {
+    remotes['remote.hybpanel'].setActive = async (name) => {
+      seen.push(name)
+      return { ok: true, active: name }
+    }
+  })
+  await settle()
+  clickTab(root, '混合')
+  await settle()
+  runtime.assertClean('the hybrid page')
+
+  const buttons = () => collect(root.output, (node) => {
+    if (node.type === 'button' && node.props && node.props.role !== 'tab') return [node]
+    return []
+  })
+  // The active combo's own button is disabled: switching to what is already
+  // selected is not a thing to offer. Exactly one of the rows offers a live
+  // action, and it is the inactive one.
+  const all = buttons().filter((b) => includesText(b, '设为当前'))
+  assert.equal(all.length, 2, 'both rows carry the action')
+  const enabled = all.filter((b) => b.props.disabled !== true)
+  assert.equal(enabled.length, 1, 'only the inactive row enables it')
+  const setter = enabled[0]
+  setter.props.onClick()
+  await settle()
+  flush(); await settle()
+  runtime.assertClean('after switching')
+
+  assert.deepEqual(seen, ['code-plan'], 'the host is told which combo to activate')
+  assert.ok(counts['remote.hybpanel.status'] >= 2, 'the list is re-read afterwards')
+})
+
+test('hybrid page: the two flags call the host with both booleans, positionally', async () => {
+  const counts = {}
+  const seen = []
+  const { runtime, root, flush } = await loadPanel(counts, (remotes) => {
+    remotes['remote.hybpanel'].setFlags = async (injectPrompt, exposeTool) => {
+      seen.push([injectPrompt, exposeTool])
+      return { ok: true, injectPrompt, exposeTool }
+    }
+  })
+  await settle()
+  clickTab(root, '混合')
+  await settle()
+  runtime.assertClean('the hybrid page')
+
+  const switches = () => collect(root.output, (node) => {
+    if (node.type === 'button' && node.props && node.props.role === 'switch') return [node]
+    return []
+  })
+  assert.ok(switches().length >= 2, 'both flags are on the page')
+  const inject = () => collect(root.output, (node) => {
+    if (node.type === 'button' && node.props && node.props.role === 'switch'
+      && node.props['aria-label'] === '注入协议到系统提示') return [node]
+    return []
+  })[0]
+  assert.ok(inject(), 'the injection flag is labelled')
+
+  const before = inject().props['aria-checked']
+  inject().props.onClick()
+  await settle()
+  flush(); await settle()
+  runtime.assertClean('after flipping the flag')
+
+  assert.equal(seen.length, 1, 'the host is called once')
+  assert.deepEqual(seen[0], [false, false],
+    'both booleans go over positionally, in the gateway\'s order')
+  // The host answered with its own values, so the switch agrees with it.
+  assert.equal(inject().props['aria-checked'], !before, 'the switch follows the host\'s answer')
+
+  // A refusal rolls the optimistic value back rather than leaving a control
+  // that says one thing while the host does another.
+  seen.length = 0
+  const failing = await loadPanel({}, (remotes) => {
+    remotes['remote.hybpanel'].setFlags = async () => ({ ok: false, error: '无法写入组合状态文件' })
+  })
+  await failing.runtime.assertClean('the failing panel')
+  clickTab(failing.root, '混合')
+  await settle()
+  failing.runtime.assertClean('the failing hybrid page')
+  const failSwitch = collect(failing.runtime.output, (node) => {
+    if (node.type === 'button' && node.props && node.props.role === 'switch'
+      && node.props['aria-label'] === '注入协议到系统提示') return [node]
+    return []
+  })[0]
+  const held = failSwitch.props['aria-checked']
+  failSwitch.props.onClick()
+  await settle()
+  assert.equal(failSwitch.props['aria-checked'], held, 'the refused flip is rolled back')
+  const failed = printed(failing.runtime)
+  assert.ok(failed.includes('无法写入组合状态文件'), 'the failure is reported')
+  flush(); await settle()
+})
+
+test('usage page: a ledger holding only hybrid rows still renders every section', async () => {
+  const { runtime, root, flush } = await loadPanel({}, (remotes) => {
+    remotes['remote.ogrefresh'].ledger = async () => ({
+      version: 1, hasData: true, day: '2026-12-05',
+      grand: { input: 4_000, output: 9_000, reasoning: 0, cacheRead: 0, calls: 24, failed: 0 },
+      today: { providers: { hybrid: { input: 1_000, output: 2_000, calls: 6, failed: 0 } }, models: [] },
+      // Only the hybrid route has rows: the other two are absent, not zero.
+      providers: [
+        { id: 'hybrid', calls: 24, input: 4_000, output: 9_000, reasoning: 0, failed: 0, tps: 41, avgTtft: 610 },
+      ],
+      days: [{ day: '2026-12-05', total: 13_000, providers: { hybrid: { input: 4_000, output: 9_000, calls: 24, failed: 0 } }, models: [] }],
+      hours: Array.from({ length: 24 }, (_, hour) => ({
+        day: '2026-12-05', hour, total: hour === 9 ? 1_500 : 0,
+        providers: hour === 9 ? { hybrid: { input: 500, output: 1_000, calls: 3 } } : {},
+      })),
+      models: [
+        { id: 'hybrid::deep-research', provider: 'hybrid', model: 'deep-research', calls: 24, input: 4_000, output: 9_000, reasoning: 0, failed: 0, tps: 41, avgTtft: 610, lastAt: Date.now() },
+      ],
+      last: { at: Date.now(), provider: 'hybrid', model: 'deep-research', ok: true, input: 300, output: 700, ttftMs: 590, tps: 41 },
+      writable: true,
+    })
+  })
+  clickTab(root, '用量')
+  await settle()
+  runtime.assertClean('the usage page with only hybrid rows')
+  const text = printed(runtime)
+
+  // All three routes are named, and the hybrid card carries its own note
+  // about double counting. An empty route reads as "you have one but have not
+  // used it", which is a different fact from "the page does not know it".
+  for (const fragment of ['OpenCode Go', 'NVIDIA', '混合组合', '按路由', '按模型']) {
+    assert.ok(text.includes(fragment), `the page prints "${fragment}"`)
+  }
+  assert.ok(text.includes('hybrid/deep-research') === false, 'the model table lists the combo name, not the id')
+  assert.ok(text.includes('deep-research'), 'the per-model table names the combo')
+  assert.ok(/组合调用记在/.test(text), 'the hybrid card explains its own counting')
+  // The chart still draws: a hybrid-only ledger is not an empty one.
+  const bars = collect(root.output, (node) => {
+    if (node.type === 'div' && node.props && node.props.className === 'ogr-chartCol') return [node]
+    return []
+  })
+  assert.equal(bars.length, 14, 'the day chart still draws its padded 14 bars')
+  assert.doesNotMatch(text, /NaN|undefined|\[object/, 'no placeholder leaks into the text')
+  flush(); await settle()
+  runtime.assertClean('after the poller ticks once more')
+})
+
+test('usage page: a route the ledger knows but this build does not keeps its raw id', async () => {
+  // A newer host may report a fourth route. The cards are derived from the
+  // ledger's rows, so it must appear — under its own id, because there is no
+  // copy for a route this dictionary has never heard of.
+  const { runtime, root } = await loadPanel({}, (remotes) => {
+    remotes['remote.ogrefresh'].ledger = async () => ({
+      version: 1, hasData: true, day: '2026-12-05',
+      grand: { input: 0, output: 0, reasoning: 0, cacheRead: 0, calls: 5, failed: 0 },
+      today: { providers: {}, models: [] },
+      providers: [
+        { id: 'opencode-go', calls: 5, input: 0, output: 0, reasoning: 0, failed: 0, tps: null, avgTtft: null },
+        { id: 'some-other-route', calls: 2, input: 0, output: 0, reasoning: 0, failed: 0, tps: null, avgTtft: null },
+      ],
+      days: [], hours: [], models: [], last: null, writable: true,
+    })
+  })
+  clickTab(root, '用量')
+  await settle()
+  runtime.assertClean('the usage page with an unknown route')
+  const text = printed(runtime)
+  assert.ok(text.includes('some-other-route'), 'the unknown route id is printed as itself')
+  assert.ok(text.includes('OpenCode Go'), 'and the known one is still named')
+  assert.doesNotMatch(text, /NaN|undefined|\[object/, 'no placeholder leaks')
+})
+
+test('hybrid page: a host without the namespace names the gap, not an empty list', async () => {
+  const counts = {}
+  const { runtime, root } = await loadPanel(counts, (remotes) => {
+    // Exactly a stale route table: the client method is mounted, the host
+    // method is not, so every call is a transport 404.
+    remotes['remote.hybpanel'].status = async () => {
+      throw new Error('client api: hybpanel/status failed: transport failure for /api/hybpanel/status: HTTP 404')
+    }
+  })
+  await settle()
+  clickTab(root, '混合')
+  await settle()
+  runtime.assertClean('the hybrid page with a stale host')
+  const text = printed(runtime)
+  assert.ok(/混合组合暂不可用/.test(text), 'the outage is named in words')
+  assert.ok(/完全退出并重启 DSH/.test(text), 'and the way back in is named too')
+  assert.ok(!/还没有组合/.test(text), 'an outage is not laundered into "no combos yet"')
+  assert.ok(!/HTTP 404/.test(text), 'the raw status line is not printed')
 })

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "OpenCode Go catalog refresh",
-    "description": "Keep your opencode-go and nvidia model lists fresh and honest under Settings > Catalog refresh, on one card: the Log page streams the refresh run with the three subscription windows below it; the NVIDIA page probes every model in one click and marks each with its measured decode rate; the Refresh page holds the auto-refresh schedule, the sidebar entry and the session header; the Usage page counts the real conversation sent through either route, per model, with measured decode speed.",
+    "description": "Keep your opencode-go and nvidia model lists fresh and honest, and manage hybrid model combos, under Settings > Catalog refresh, on one card: the Log page streams the refresh run with the three subscription windows below it; the NVIDIA page probes every model in one click and marks each with its measured decode rate; the Hybrid page builds planner/executor/reviewer combos that appear in the model chooser as hybrid/<name>; the Refresh page holds the auto-refresh schedule, the sidebar entry and the session header; the Usage page counts the real conversation sent through all three routes, per model, with measured decode speed.",
     "detail": "docs/DETAIL.md"
   }
 }
