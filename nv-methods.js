@@ -12,5 +12,3 @@ export const NV_METHODS = [
 ]
 
 export const NV_METHOD_NAMES = NV_METHODS.map((m) => m.method)
-
-export default NV_METHODS

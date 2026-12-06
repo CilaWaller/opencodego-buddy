@@ -33,5 +33,3 @@ export const METHODS = [
 ]
 
 export const METHOD_NAMES = METHODS.map((m) => m.method)
-
-export default METHODS
