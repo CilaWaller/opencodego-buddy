@@ -12,9 +12,10 @@
  * and rerank models have no Chat Completions endpoint at all and answer 404.
  * Only a real request tells the two apart from a working model.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { NV_METHODS } from './nv-methods.js'
 
 const SERVICE_KEY = 'nvProbePanel'
 const NAMESPACE = 'nvprobe'
@@ -30,6 +31,12 @@ const PI_AI = '@deepseek-ai/dsh-llm-pi-ai'
 const CONCURRENCY = 5
 const TIMEOUT_MS = 25_000
 const MAX_TOKENS = 8
+/**
+ * Pause each worker takes between two of its own probes. Per-worker only:
+ * with CONCURRENCY workers pulling from the queue the aggregate burst is still
+ * that many requests — this throttles one worker, not the fleet.
+ */
+const PROBE_GAP_MS = 100
 /**
  * NVIDIA takes the historical `max_tokens` spelling (pi-ai records
  * `maxTokensField: 'max_tokens'` for this route); the newer name is only tried
@@ -53,12 +60,32 @@ function isNonEmpty(v) {
   return typeof v === 'string' && v.trim().length > 0
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+/**
+ * A sleep the caller can cut short: a worker asked to stop mid-gap must not sit
+ * out the rest of it (and must not fire one more request afterwards).
+ */
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve()
+    const timer = setTimeout(resolve, ms)
+    if (signal) {
+      signal.addEventListener('abort', () => {
+        clearTimeout(timer)
+        resolve()
+      }, { once: true })
+    }
+  })
 }
 
-function timeoutSignal(ms) {
-  return AbortSignal.timeout(ms)
+/**
+ * Timeout signal for one request, optionally unioned with the caller's.
+ * `AbortSignal.any` is Node 20.3+; on older runtimes the extra signal is
+ * dropped rather than the call failing to start at all.
+ */
+function timeoutSignal(ms, extra) {
+  const timeout = AbortSignal.timeout(ms)
+  if (extra && typeof AbortSignal.any === 'function') return AbortSignal.any([timeout, extra])
+  return timeout
 }
 
 // ── classification ────────────────────────────────────────────────────────
@@ -72,6 +99,11 @@ function timeoutSignal(ms) {
  * not Chat Completions at all. Both are terminal. 429 / 5xx / timeouts say
  * nothing about the model, so they stay "slow" for the table rather than being
  * treated as a verdict.
+ *
+ * The `auth` kind is a dead end by design: 401 is a credential fault, not a
+ * model verdict, so the run throws on HTTP 401 *before* any verdict is stored
+ * and nothing downstream (usableIds, sanitizeResults) ever reads that kind. It
+ * exists only to label the response while it is being classified.
  */
 export function classifyStatus(status) {
   if (status >= 200 && status < 300) return 'ok'
@@ -137,15 +169,22 @@ export function usableIds({ results = {}, configuredIds = [], order = [] } = {})
   return keep
 }
 
-/** Stable signature of a written model list, used to skip a no-op config edit. */
+/**
+ * Stable signature of a written model list, used to skip a no-op config edit.
+ *
+ * A string entry and `{ id }` describe the same written model (buildModels
+ * accepts both spellings from the route), so they must encode identically:
+ * comparing them differently made the first pass after a route shape change
+ * always report "changed" and rewrite the whole config for nothing.
+ */
 export function modelsSignature(list) {
   return (Array.isArray(list) ? list : []).map((m) => {
-    if (typeof m === 'string') return `s:${m}`
-    if (!m || typeof m !== 'object') return ''
-    return [m.id, m.name ?? '', Array.isArray(m.input) ? m.input.join('+') : '',
-      m.contextWindow ?? '', m.maxTokens ?? '',
-      m.reasoningEfforts === undefined ? '' : JSON.stringify(m.reasoningEfforts),
-      m.compat === undefined ? '' : JSON.stringify(m.compat)].join('|')
+    const entry = typeof m === 'string' ? { id: m } : (m && typeof m === 'object' ? m : null)
+    if (!entry) return ''
+    return [entry.id ?? '', entry.name ?? '', Array.isArray(entry.input) ? entry.input.join('+') : '',
+      entry.contextWindow ?? '', entry.maxTokens ?? '',
+      entry.reasoningEfforts === undefined ? '' : JSON.stringify(entry.reasoningEfforts),
+      entry.compat === undefined ? '' : JSON.stringify(entry.compat)].join('|')
   }).join('\n')
 }
 
@@ -226,6 +265,20 @@ function readPersisted() {
 // ── mount ─────────────────────────────────────────────────────────────────
 
 /**
+ * Methods the declared table has that the service does not implement.
+ *
+ * A drift here used to be invisible: this half returned a hardcoded empty
+ * list, so a renamed or half-implemented method shipped as a silent Remote
+ * 404. Computing the gap against NV_METHODS on every mount keeps the
+ * declaration the single source of truth, exactly like the opencode-go guard.
+ */
+export function methodGap(table, service) {
+  return (Array.isArray(table) ? table : [])
+    .filter((m) => !m || typeof service?.[m.method] !== 'function')
+    .map((m) => m?.method)
+}
+
+/**
  * Mount the NVIDIA probe service.
  *
  * @param ctx - the plugin's Cordis context; needs configEditor, credentials.
@@ -233,6 +286,9 @@ function readPersisted() {
  * @param options.version - package version, appended to the user agent.
  * @param options.namespace - Remote namespace named in the Typert manifest.
  * @param options.serviceKey - Service key the manifest's invocations target.
+ * @returns {{ service, dispose, missing }} — `dispose` aborts an in-flight run
+ *   so an unload leaves no probe that can still write the catalog, and
+ *   `missing` lists declared-but-unimplemented methods.
  */
 export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPACE, serviceKey = SERVICE_KEY } = {}) {
   const editor = ctx.configEditor
@@ -244,10 +300,21 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
   let running = false
   let progress = null
   let lastRun = persisted?.lastRun && typeof persisted.lastRun === 'object' ? persisted.lastRun : null
-  let persistBroken = false
+  /** Abort controller of the running probe pass; null when idle. */
+  let runAbort = null
 
+  /**
+   * Write the verdict file through a pid-suffixed temp name.
+   *
+   * A fixed `.tmp` name collides when two processes write the same state file
+   * (the host and a CLI run, a reload racing the old fiber), so each writer
+   * stages under its own pid; the suffix also makes leftovers identifiable,
+   * which the catch below removes. A failed write is recorded but never sticky
+   * (the old latch silently disabled the file for the rest of the session):
+   * each new write tries again.
+   */
   function persist() {
-    if (persistBroken) return
+    const tmp = `${STATE_FILE}.tmp.${process.pid}`
     try {
       mkdirSync(dirname(STATE_FILE), { recursive: true })
       const body = JSON.stringify({
@@ -255,13 +322,13 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
         results,
         lastRun,
       })
-      const tmp = `${STATE_FILE}.tmp`
       writeFileSync(tmp, body, 'utf8')
       renameSync(tmp, STATE_FILE)
     } catch {
       // Verdicts are a convenience: an unwritable directory only costs the
-      // latencies after a restart, so it must not fail the probe.
-      persistBroken = true
+      // latencies after a restart, so it must not fail the probe — and the
+      // next run simply writes again.
+      try { unlinkSync(tmp) } catch { /* never written, or already renamed */ }
     }
   }
 
@@ -313,7 +380,7 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
   }
 
   /** One probe attempt with an explicit token-limit parameter name. */
-  async function attempt(key, base, id, tokenParam) {
+  async function attempt(key, base, id, tokenParam, signal) {
     const started = Date.now()
     try {
       const res = await relay.fetch(`${base}/chat/completions`, {
@@ -330,7 +397,9 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
           stream: false,
           [tokenParam]: MAX_TOKENS,
         }),
-        signal: timeoutSignal(TIMEOUT_MS),
+        // The request's own timeout unioned with the run's abort signal: a
+        // disposed run stops mid-flight instead of completing into a write.
+        signal: timeoutSignal(TIMEOUT_MS, signal),
       })
       const text = await res.text()
       if (res.ok) return { id, status: res.status, kind: 'ok', note: '', ms: Date.now() - started }
@@ -364,12 +433,14 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
    * Probe one model. A 400 that names a token-limit parameter is retried with
    * the other spelling; if both are rejected on parameter grounds the failure
    * stays "slow", because a request-shape complaint is not a model verdict.
+   * `signal` is the run's abort signal (see run): every request carries it so
+   * dispose stops the probe where it stands.
    */
-  async function probe(key, base, id) {
-    let result = await attempt(key, base, id, TOKEN_PARAMS[0])
+  async function probe(key, base, id, signal) {
+    let result = await attempt(key, base, id, TOKEN_PARAMS[0], signal)
     if (result.status === 400 && PARAM_REJECTION_RE.test(result.note)) {
       for (const tokenParam of TOKEN_PARAMS.slice(1)) {
-        result = await attempt(key, base, id, tokenParam)
+        result = await attempt(key, base, id, tokenParam, signal)
         if (result.kind === 'ok') return result
         if (result.status !== 400 || !PARAM_REJECTION_RE.test(result.note)) return result
       }
@@ -415,9 +486,15 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
   /** Probe everything, then write the survivors. One button, one pass. */
   async function run() {
     if (running) return { started: false, reason: 'running' }
+    // The whole pass runs under one abort signal so dispose can stop it
+    // mid-flight: a probe that resolves after the fiber is torn down must not
+    // still write the catalog, the verdict file, or the log.
     running = true
+    const abortController = new AbortController()
+    runAbort = abortController
     const started = Date.now()
     progress = { done: 0, total: 0 }
+    const disposedRun = () => abortController.signal.aborted
 
     try {
       const { route } = findRoute()
@@ -432,7 +509,7 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
       try {
         const res = await relay.fetch(`${base}/models`, {
           headers: { authorization: `Bearer ${key}`, accept: 'application/json', 'user-agent': userAgent },
-          signal: timeoutSignal(45_000),
+          signal: timeoutSignal(45_000, abortController.signal),
         })
         if (!res.ok) throw new Error(`GET /models 返回 ${res.status}`)
         const body = await res.json()
@@ -441,6 +518,7 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
       } catch (error) {
         listingError = error?.message ?? String(error)
       }
+      if (disposedRun()) return { started: false, reason: 'disposed' }
 
       const ids = collectIds(advertised.map((m) => String(m.id)), configured)
       if (ids.length === 0) throw new Error('没有可探活的模型')
@@ -451,23 +529,32 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
       let done = 0
       await Promise.all(Array.from({ length: Math.min(CONCURRENCY, ids.length) }, async () => {
         for (;;) {
+          if (disposedRun()) return
           const index = cursor
           cursor += 1
           if (index >= ids.length) return
-          const result = await probe(key, base, ids[index])
+          const result = await probe(key, base, ids[index], abortController.signal)
+          // Aborted mid-flight: drop the verdict rather than store a result
+          // the caller no longer wants.
+          if (disposedRun()) return
           fresh[result.id] = { ...result, at: Date.now() }
           done += 1
           progress = { done, total: ids.length }
-          await sleep(100)
+          // Interruptible gap: a stopped worker must not sit it out and then
+          // issue one more request.
+          if (PROBE_GAP_MS > 0) await sleep(PROBE_GAP_MS, abortController.signal)
         }
       }))
 
+      if (disposedRun()) throw new Error('刷新已取消')
       if (Object.values(fresh).some((r) => r.status === 401)) {
         throw new Error('鉴权失败（HTTP 401），请检查凭证')
       }
 
       results = { ...results, ...fresh }
       const keep = usableIds({ results, configuredIds: configured, order: ids })
+      // Nothing may be written for a run the plugin has already left behind.
+      if (disposedRun()) throw new Error('刷新已取消')
       const write = await writeCatalog(keep, advertised)
 
       lastRun = {
@@ -483,9 +570,13 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
         changed: write.changed,
         listingError,
       }
-      persist()
+      // The last dispose window is between the catalog write and this write:
+      // a run the plugin has already left behind stores no verdict file either.
+      if (!disposedRun()) persist()
       return { started: true, ...lastRun }
     } catch (error) {
+      // A disposed run leaves no trace at all: no error row, no verdict file.
+      if (disposedRun()) return { started: false, reason: 'disposed' }
       lastRun = {
         at: now(),
         error: error?.message ? String(error.message) : String(error),
@@ -496,6 +587,19 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
     } finally {
       running = false
       progress = null
+      runAbort = null
+    }
+  }
+
+  /**
+   * Stop the running pass, if any.
+   *
+   * Called with the fiber's teardown (index.js registers it as an effect):
+   * after it returns, no probe of this run may still land a write.
+   */
+  function dispose() {
+    if (runAbort) {
+      try { runAbort.abort() } catch { /* already settled */ }
     }
   }
 
@@ -549,7 +653,10 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
         models,
         route,
         routeError,
-        lastRun,
+        // Copied like `progress` above: the panel serializes this snapshot for
+        // the browser, and handing out the live object would let a later run
+        // mutate a response the browser is still reading.
+        lastRun: lastRun ? { ...lastRun } : null,
         counts: {
           total: models.length,
           ok: models.filter((m) => m.kind === 'ok').length,
@@ -572,7 +679,7 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
     : ctx.reflect.provide.bind(ctx.reflect)
   provide(serviceKey, service)
 
-  return { service, missing: [] }
+  // The drift guard is computed here, not hardcoded: a declared-but-missing
+  // method must surface in the panel's log instead of failing as a Remote 404.
+  return { service, dispose, missing: methodGap(NV_METHODS, service) }
 }
-
-export default { mountNvidia, NV_ROUTE }

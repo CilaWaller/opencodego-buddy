@@ -23,20 +23,19 @@
  * The browser never fetches the relay directly: the key stays host-side.
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { METHODS } from './methods.js'
-import { NV_METHODS } from './nv-methods.js'
 import { mountNvidia, NV_ROUTE } from './nvidia.js'
 import { createUsageLedger } from './usage-ledger.js'
 
 const SERVICE_KEY = 'ogRefreshPanel'
 const NAMESPACE = 'ogrefresh'
 /** The NVIDIA half's own service key and Remote namespace, in this same package. */
-const NVIDA_SERVICE_KEY = 'nvProbePanel'
-const NVIDA_NAMESPACE = 'nvprobe'
+const NVIDIA_SERVICE_KEY = 'nvProbePanel'
+const NVIDIA_NAMESPACE = 'nvprobe'
 const BASE = 'https://opencode.ai/zen/go/v1'
 /** Undocumented but live quota endpoint used by the Console/CCMonitor. */
 const USAGE_URL = `${BASE}/usage`
@@ -62,7 +61,10 @@ const PKG_VERSION = (() => {
   try {
     return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
   } catch {
-    return '1.7.3'
+    // A stale default (the old hardcoded '1.7.3') makes relay logs blame the
+    // wrong release for behavior they describe. "unknown" is honest and costs
+    // nothing: the UA is diagnostic only.
+    return 'unknown'
   }
 })()
 const USER_AGENT = `opencodego-buddy/${PKG_VERSION}`
@@ -78,6 +80,12 @@ const ROUTE_API = 'openai-completions'
 /** Probe tuning: a liveness check, not a benchmark. */
 const PROBE_CONCURRENCY = 6
 const PROBE_TIMEOUT_MS = 15_000
+/**
+ * Pause each worker takes between two of its own probes, so one busy worker
+ * cannot monopolize the relay. Note what this does NOT do: it is a per-worker
+ * gap, so the aggregate burst is still up to PROBE_CONCURRENCY requests
+ * whenever the queue is that deep — it throttles one worker, not the fleet.
+ */
 const PROBE_GAP_MS = 120
 const PROBE_MAX_TOKENS = 8
 /**
@@ -135,13 +143,30 @@ function isNonEmpty(v) {
   return typeof v === 'string' && v.trim().length > 0
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+/**
+ * A sleep the caller can cut short. A probe worker that has just been asked to
+ * stop must not sit out the rest of its gap (and then fire one more request):
+ * aborting the signal resolves the promise immediately, so the loop's own
+ * abort check runs right away.
+ */
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve()
+    const timer = setTimeout(resolve, ms)
+    if (signal) {
+      signal.addEventListener('abort', () => {
+        clearTimeout(timer)
+        resolve()
+      }, { once: true })
+    }
+  })
 }
 
 function timeoutSignal(ms, extra) {
   const timeout = AbortSignal.timeout(ms)
   if (extra && typeof AbortSignal.any === 'function') return AbortSignal.any([timeout, extra])
+  // Older runtimes have no AbortSignal.any: drop the extra signal rather than
+  // making every request fail before it starts.
   return timeout
 }
 
@@ -328,9 +353,16 @@ function resolveSessionConfig(editor) {
 export function sanitizeSchedule(input) {
   const raw = input && typeof input === 'object' ? input : {}
   const mode = ['daily', 'weekly', 'interval'].includes(raw.mode) ? raw.mode : 'daily'
-  const weekdays = Array.isArray(raw.weekdays)
-    ? raw.weekdays.map(Number).filter((n) => n >= 1 && n <= 7)
-    : [1]
+  // An explicitly empty list is a legal state — the user cleared the weekday
+  // picker — and must survive normalization. The old code rewrote it to [1],
+  // so "clear the week" silently re-enabled Monday instead of doing what was
+  // asked. Daily mode ignores the list entirely; a missing one still defaults
+  // to Monday for weekly mode.
+  let weekdays = [1]
+  if (Array.isArray(raw.weekdays)) {
+    weekdays = [...new Set(raw.weekdays.map(Number).filter((n) => n >= 1 && n <= 7))]
+      .sort((a, b) => a - b)
+  }
   const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(raw.time) ? raw.time : '09:00'
   // `Number(null)` and `Number('')` are 0 rather than NaN, so an absent or blank
   // interval would clamp to the 5-minute floor instead of the default.
@@ -342,7 +374,7 @@ export function sanitizeSchedule(input) {
   return {
     enabled: raw.enabled === true,
     mode,
-    weekdays: weekdays.length ? [...new Set(weekdays)].sort((a, b) => a - b) : [1],
+    weekdays,
     time,
     intervalMin,
   }
@@ -379,20 +411,57 @@ function nextFixedFire(schedule, now, firedKey = '') {
  * instant, and the browser renders it with its own locale (`kind` is `off` when
  * the schedule is disabled and `soon` when the trigger is within a minute, so
  * the client can use its own wording for both).
+ *
+ * `anchor` is when the schedule was armed (the interval grid's origin, see
+ * `intervalDue`), NOT when the last refresh finished: a 90-second refresh must
+ * not push the cadence back by 90 seconds.
  */
-export function nextFireInfo(schedule, lastFiredAt, nowMs = Date.now(), firedKey = '') {
+export function nextFireInfo(schedule, anchor, nowMs = Date.now(), firedKey = '') {
   if (!schedule.enabled) return { kind: 'off', at: null }
   if (schedule.mode === 'interval') {
     const interval = Math.max(1, Number(schedule.intervalMin) || 60) * 60_000
-    const base = Number(lastFiredAt) > 0 ? Number(lastFiredAt) : nowMs
+    const base = Number(anchor) > 0 ? Number(anchor) : nowMs
     let next = base + interval
-    if (next <= nowMs) next = base + Math.ceil((nowMs - base) / interval) * interval
+    if (next <= nowMs) {
+      // Keep to the grid: whole intervals from the anchor, never a re-timed
+      // cadence, and at least one interval out.
+      next = base + Math.max(1, Math.ceil((nowMs - base) / interval)) * interval
+      // A clock rollback, or an anchor that lands exactly on this instant,
+      // leaves `next` in the past: promise a future one rather than reporting
+      // a past time as "soon".
+      if (next <= nowMs) next = nowMs + interval
+    }
     return next - nowMs < 60_000
       ? { kind: 'soon', at: new Date(next).toISOString() }
       : { kind: 'at', at: new Date(next).toISOString() }
   }
   const target = nextFixedFire(schedule, new Date(nowMs), firedKey)
   return { kind: 'at', at: target ? target.toISOString() : null }
+}
+
+/**
+ * Interval-mode decision, exported so the scheduler tick and its tests share
+ * exactly one reading of "is the next run due".
+ *
+ * Intervals run on an anchored grid, not a countdown from the last completion:
+ * advancing by whole intervals keeps a slow (or cancelled) refresh from
+ * drifting the whole cadence, and a gap of many intervals — a sleep, a long
+ * manual run — re-anchors to now so the panel resumes on a normal cadence
+ * instead of firing a burst of catch-up runs.
+ *
+ * @param {number} armedAt - anchor of the grid; 0 means "never armed".
+ * @param {number} intervalMin - the configured cadence in minutes.
+ * @param {number} [nowMs]
+ * @returns {{ due: boolean, nextArmedAt: number }} store `nextArmedAt` only
+ *   when `due`; otherwise the current anchor stays.
+ */
+export function intervalDue(armedAt, intervalMin, nowMs = Date.now()) {
+  const interval = Math.max(1, Number(intervalMin) || 60) * 60_000
+  const anchor = Number(armedAt) > 0 ? Number(armedAt) : nowMs
+  const elapsed = nowMs - anchor
+  if (elapsed < interval) return { due: false, nextArmedAt: anchor }
+  if (elapsed >= interval * 10) return { due: true, nextArmedAt: nowMs }
+  return { due: true, nextArmedAt: anchor + Math.floor(elapsed / interval) * interval }
 }
 
 // ── catalog planning ──────────────────────────────────────────────────────
@@ -584,7 +653,8 @@ export function apply(ctx) {
   let lastResult = null
   let activeAbort = null
   let persistTimer = null
-  let persistBroken = false
+  /** Timestamp of the last failed state write, 0 when healthy. Never sticky. */
+  let persistBrokenAt = 0
   let disposed = false
 
   let schedule = sanitizeSchedule(persisted?.schedule)
@@ -594,6 +664,12 @@ export function apply(ctx) {
   let sidebarEnabled = persisted?.sidebar !== false
   let lastFiredKey = typeof persisted?.lastFiredKey === 'string' ? persisted.lastFiredKey : ''
   let lastFiredAt = Number(persisted?.lastFiredAt) > 0 ? Number(persisted.lastFiredAt) : 0
+  // Interval mode keeps two timestamps on purpose: `armedAt` is the origin of
+  // the cadence grid (armed when the schedule is set or first enabled), while
+  // `lastFiredAt` only records when a run last completed. Merging them made
+  // the grid re-time itself after every slow run and pushed every later slot
+  // back by the run's duration.
+  let armedAt = Number(persisted?.armedAt) > 0 ? Number(persisted.armedAt) : 0
   let catalogCache = persisted?.catalog && typeof persisted.catalog === 'object'
       && Array.isArray(persisted.catalog.usableIds)
     ? {
@@ -624,13 +700,28 @@ export function apply(ctx) {
   }
 
   // Interval mode must wait a full interval after enable/restart, not fire on
-  // the first tick; arm the timer now when there is no previous firing time.
-  if (schedule.enabled && schedule.mode === 'interval' && lastFiredAt === 0) {
-    lastFiredAt = Date.now()
+  // the first tick; arm the grid now when there is no anchor yet.
+  if (schedule.enabled && schedule.mode === 'interval' && armedAt === 0) {
+    armedAt = Date.now()
   }
 
+  /**
+   * Write the state file through a pid-suffixed temp name.
+   *
+   * A fixed `.tmp` name collides when two processes touch the same state file
+   * (the host and a CLI run, a reload racing the old fiber's exit); the pid
+   * makes each writer's staging file private. The suffix also makes a leftover
+   * file identifiable, so the catch below removes it instead of leaving a
+   * growing pile of stale temporaries.
+   *
+   * A failed write is *recorded* (one log line, not one per attempt) but never
+   * sticky: the old code latched "broken" for the rest of the session, so a
+   * single transient failure silently lost every later change. Each new write
+   * therefore tries again and clears the flag on success — persistence
+   * recovers on its own once the cause is gone.
+   */
   function persistNow() {
-    if (persistBroken) return
+    const tmp = `${STATE_FILE}.tmp.${process.pid}`
     try {
       const dir = dirname(STATE_FILE)
       mkdirSync(dir, { recursive: true })
@@ -639,22 +730,27 @@ export function apply(ctx) {
         schedule,
         lastFiredKey,
         lastFiredAt,
+        armedAt,
         seededAt,
         sidebar: sidebarEnabled,
         catalog: catalogCache,
         negatives: pruneNegatives(negatives, Date.now()),
       })
-      const tmp = `${STATE_FILE}.tmp`
       writeFileSync(tmp, body, 'utf8')
       renameSync(tmp, STATE_FILE)
+      persistBrokenAt = 0
     } catch (error) {
-      persistBroken = true
-      pushLog('warn', `状态持久化不可用（${STATE_FILE}）：${error?.message ?? error}`)
+      const firstFailure = persistBrokenAt === 0
+      persistBrokenAt = Date.now()
+      // A tmp file the rename never consumed must not linger.
+      try { unlinkSync(tmp) } catch { /* never written, or already renamed */ }
+      // Log once per outage, not once per scheduled write.
+      if (firstFailure) pushLog('warn', `状态持久化不可用（${STATE_FILE}）：${error?.message ?? error}`)
     }
   }
 
   function schedulePersist() {
-    if (persistBroken || persistTimer || disposed) return
+    if (persistTimer || disposed) return
     persistTimer = setTimeout(() => {
       persistTimer = null
       persistNow()
@@ -932,7 +1028,9 @@ export function apply(ctx) {
             const kind = r.status === 0 ? '网络异常' : `HTTP ${r.status}`
             pushLog('warn', `[${done}/${total}] ✗ ${id}（${kind}）：${r.note || '无说明'}`)
           }
-          if (PROBE_GAP_MS > 0) await sleep(PROBE_GAP_MS)
+          // The gap is interruptible: after an abort the worker must not sit
+          // it out (and must not fire one more request afterwards).
+          if (PROBE_GAP_MS > 0) await sleep(PROBE_GAP_MS, abortController.signal)
         }
       }))
 
@@ -1157,7 +1255,9 @@ export function apply(ctx) {
 
     sessionStats.hits += 1
     sessionStats.lastAt = now()
-    sessionStats.lastProvider = String(request.provider)
+    // `?? ''`, not `?? undefined`: String(undefined) prints "undefined" and a
+    // null provider used to show the panel a literal "null" row.
+    sessionStats.lastProvider = String(request.provider ?? '')
     sessionStats.lastModel = String(request.model ?? '')
     sessionStats.lastHeader = displayHeader(value)
     headers.set(SESSION_HEADER, value)
@@ -1173,6 +1273,25 @@ export function apply(ctx) {
   // nothing synthetic.
   const usageLedger = createUsageLedger({ file: USAGE_FILE })
   const watchedRoutes = new Set([ROUTE, NV_ROUTE])
+  /** One-shot flag so an unrecordable response shape is reported, not spammed. */
+  let unrecordableFormLogged = false
+
+  /**
+   * The usage frame of a stream chunk, if it carries one.
+   *
+   * `{ type: 'usage', usage }` is pi-ai's current spelling and used to be the
+   * only one accepted. Both of the following are the same information arriving
+   * differently, and both must count: a usage object attached to any chunk type
+   * (the numbers no longer live behind a dedicated frame), and a frame whose
+   * *type* merely mentions usage (pi-ai renaming 'usage' would otherwise read
+   * as "a call with zero tokens").
+   */
+  function usageFrame(chunk) {
+    if (!chunk || typeof chunk !== 'object') return null
+    if (chunk.usage && typeof chunk.usage === 'object') return chunk.usage
+    if (typeof chunk.type === 'string' && chunk.type.includes('usage')) return chunk.usage ?? null
+    return null
+  }
 
   ctx.on('llm/stream', (options, next) => {
     if (!options || typeof options !== 'object') return next()
@@ -1193,21 +1312,17 @@ export function apply(ctx) {
       ok = false
       throw error
     }
-    if (!source || typeof source[Symbol.asyncIterator] !== 'function') return source
 
-    return (async function* recorded() {
+    /**
+     * Fold the finished call into the ledger.
+     *
+     * Wrapped in its own try/catch on top of the ledger's own best-effort
+     * contract: this runs while a live stream is being torn down, and an
+     * exception here would take the caller's stream with it — a lost row is
+     * always the cheaper failure.
+     */
+    function recordUsage() {
       try {
-        for await (const chunk of source) {
-          const at = Date.now()
-          if (firstAt === 0) firstAt = at
-          lastAt = at
-          if (chunk && chunk.type === 'usage') usage = chunk.usage ?? null
-          yield chunk
-        }
-      } catch (error) {
-        ok = false
-        throw error
-      } finally {
         // Runs on a normal end, a thrown error, and an early `return()` from a
         // consumer that stopped the turn — tokens were spent either way.
         const endedAt = lastAt > 0 ? lastAt : Date.now()
@@ -1224,6 +1339,61 @@ export function apply(ctx) {
           decodeMs: firstAt > 0 && endedAt > firstAt ? endedAt - firstAt : 0,
           decodeTokens: usage?.outputTokens ?? 0,
         })
+      } catch {
+        // Best-effort by contract; see usage-ledger.js.
+      }
+    }
+
+    if (source && typeof source[Symbol.asyncIterator] !== 'function') {
+      // A sync iterator (a plain generator a provider hands back) is still
+      // traffic through a watched route: record it on the same shape instead
+      // of letting it pass uncounted. A string is excluded on purpose — its
+      // characters are not chunks, and a plain-text body must stay exactly the
+      // value the caller handed us.
+      if (typeof source !== 'string' && typeof source[Symbol.iterator] === 'function') {
+        return (function* recordedSync() {
+          try {
+            for (const chunk of source) {
+              const frame = usageFrame(chunk)
+              if (frame) usage = frame
+              const at = Date.now()
+              if (firstAt === 0) firstAt = at
+              lastAt = at
+              yield chunk
+            }
+          } catch (error) {
+            ok = false
+            throw error
+          } finally {
+            recordUsage()
+          }
+        })()
+      }
+      // Neither async nor sync iterable: nothing to observe, so nothing to
+      // time. The response still passes through untouched, and the log says so
+      // once — a silently missing route is a bug report nobody can file.
+      if (!unrecordableFormLogged) {
+        unrecordableFormLogged = true
+        pushLog('warn', `llm/stream 返回了无法记账的响应形态，${provider} 的调用不计入本地账本`)
+      }
+      return source
+    }
+
+    return (async function* recorded() {
+      try {
+        for await (const chunk of source) {
+          const frame = usageFrame(chunk)
+          if (frame) usage = frame
+          const at = Date.now()
+          if (firstAt === 0) firstAt = at
+          lastAt = at
+          yield chunk
+        }
+      } catch (error) {
+        ok = false
+        throw error
+      } finally {
+        recordUsage()
       }
     })()
   })
@@ -1250,7 +1420,7 @@ export function apply(ctx) {
         logEpoch,
         logReset: !sameEpoch,
         lastResult,
-        schedule: { ...schedule, nextFire: nextFireInfo(schedule, lastFiredAt, Date.now(), lastFiredKey) },
+        schedule: { ...schedule, nextFire: nextFireInfo(schedule, armedAt, Date.now(), lastFiredKey) },
         prefs: { sidebar: sidebarEnabled },
         session: {
           providers: [...sessionCfg.providers],
@@ -1290,9 +1460,11 @@ export function apply(ctx) {
 
       if (schedule.mode === 'interval') {
         // Arm from "now" whenever the cadence changes or the switch turns on;
-        // the first automatic run happens one full interval later.
-        if (timingChanged || enabledNow || prev.mode !== 'interval' || lastFiredAt === 0) {
-          lastFiredAt = Date.now()
+        // the first automatic run happens one full interval later. Arming the
+        // grid (not the last completion) keeps a slow run from re-timing the
+        // cadence every cycle.
+        if (timingChanged || enabledNow || prev.mode !== 'interval' || armedAt === 0) {
+          armedAt = Date.now()
         }
       } else if (timingChanged || enabledNow) {
         // If the target minute already passed today, do not "catch up" on a
@@ -1306,10 +1478,10 @@ export function apply(ctx) {
 
       const desc = schedule.mode === 'interval'
         ? `每 ${schedule.intervalMin} 分钟`
-        : `${schedule.mode === 'daily' ? '每天' : `每周 ${schedule.weekdays.map((d) => WEEKDAY_CN[d]).join('、')}`} ${schedule.time}`
+        : `${schedule.mode === 'daily' ? '每天' : `每周 ${schedule.weekdays.length ? schedule.weekdays.map((d) => WEEKDAY_CN[d]).join('、') : '（未选择日期）'}`} ${schedule.time}`
       pushLog('info', `自动刷新设置已更新：${schedule.enabled ? '开启' : '关闭'}，${desc}`)
       schedulePersist()
-      return { ...schedule, nextFire: nextFireInfo(schedule, lastFiredAt, Date.now(), lastFiredKey) }
+      return { ...schedule, nextFire: nextFireInfo(schedule, armedAt, Date.now(), lastFiredKey) }
     },
 
     /** Empty the log panel (bumps the epoch so clients drop their buffer). */
@@ -1375,12 +1547,16 @@ export function apply(ctx) {
     const mounted = mountNvidia(ctx, {
       relay,
       version: PKG_VERSION,
-      namespace: NVIDA_NAMESPACE,
-      serviceKey: NVIDA_SERVICE_KEY,
+      namespace: NVIDIA_NAMESPACE,
+      serviceKey: NVIDIA_SERVICE_KEY,
     })
     if (mounted && Array.isArray(mounted.missing) && mounted.missing.length > 0) {
       pushLog('error', `NVIDIA 探活方法未实现：${mounted.missing.join(', ')}`)
     }
+    // A mounted NVIDIA half holds in-flight probes of its own: its dispose
+    // must run with the same teardown as the relay pool above, or an unload
+    // leaves a run that can still write the catalog and the verdict file.
+    if (typeof mounted?.dispose === 'function') ctx.effect(() => () => mounted.dispose())
   } catch (error) {
     pushLog('warn', `NVIDIA 探活面板未挂载：${error?.message ?? error}`)
   }
@@ -1398,13 +1574,18 @@ export function apply(ctx) {
     let due = false
 
     if (schedule.mode === 'interval') {
-      // Interval mode: fire when intervalMin has elapsed since the last trigger.
-      if (lastFiredAt === 0) {
-        lastFiredAt = Date.now()
+      // Interval mode runs on an anchored grid, not a countdown from the last
+      // completion: a slow refresh never pushes the next firing back (and a
+      // clock rollback only makes this run late, never lost).
+      if (armedAt === 0) {
+        armedAt = Date.now()
         schedulePersist()
         return
       }
-      if (Date.now() - lastFiredAt >= schedule.intervalMin * 60_000) due = true
+      const posture = intervalDue(armedAt, schedule.intervalMin, Date.now())
+      if (!posture.due) return
+      armedAt = posture.nextArmedAt
+      due = true
     } else {
       // Daily / weekly: fire at the configured minute, with a short catch-up
       // window so a sleep or a long manual refresh does not skip the day.
@@ -1416,14 +1597,17 @@ export function apply(ctx) {
       if (key === lastFiredKey) return
       if (schedule.mode === 'weekly') {
         const day = d.getDay() === 0 ? 7 : d.getDay()
-        if (!schedule.weekdays.includes(day)) return
+        // An emptied weekday list means "no day selected": the weekly mode
+        // simply never fires, which is what the user asked for.
+        if (!schedule.weekdays.length || !schedule.weekdays.includes(day)) return
       }
       lastFiredKey = key
       due = true
     }
 
     if (!due) return
-    lastFiredAt = Date.now()
+    // Only the anchor is stored here: `lastFiredAt` records the *completion*
+    // of a run and is set where the run finishes.
     schedulePersist()
     void runRefresh(schedule.mode === 'interval' ? `定时·每${schedule.intervalMin}分钟` : '定时', { force: false })
   }

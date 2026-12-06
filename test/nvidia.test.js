@@ -1,17 +1,23 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import {
   buildModels,
   classifyStatus,
   collectIds,
   displayName,
+  methodGap,
   modelsSignature,
+  mountNvidia,
+  NV_ROUTE,
   sanitizeResults,
   usableIds,
   vendorOf,
 } from '../nvidia.js'
+import * as nvidiaModule from '../nvidia.js'
 import { METHODS, METHOD_NAMES } from '../methods.js'
 import { NV_METHODS, NV_METHOD_NAMES } from '../nv-methods.js'
 import { TYPERT } from '../typert.host.js'
@@ -119,7 +125,12 @@ test('nv signature: unchanged lists compare equal, a renamed entry does not', ()
   const a = [{ id: 'a/b', name: 'A B', input: ['text'], contextWindow: 1000 }]
   assert.equal(modelsSignature(a), modelsSignature([{ ...a[0] }]))
   assert.notEqual(modelsSignature(a), modelsSignature([{ ...a[0], name: 'A B C' }]))
-  assert.notEqual(modelsSignature(['a/b']), modelsSignature([{ id: 'a/b' }]))
+  // A string entry and `{ id }` describe the same written model: buildModels
+  // accepts both from the route, so they must compare equal. They used to
+  // encode differently, which made every first pass after a shape change
+  // report "changed" and rewrite the whole config for nothing.
+  assert.equal(modelsSignature(['a/b']), modelsSignature([{ id: 'a/b' }]))
+  assert.notEqual(modelsSignature(['a/b']), modelsSignature([{ id: 'a/c' }]))
 })
 
 // ── persisted verdicts ────────────────────────────────────────────────────
@@ -242,8 +253,8 @@ test('contract: the page is registered before and independently of the mount', (
 test('contract: the host mounts the nvidia service beside opencode-go', () => {
   const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
   assert.match(source, /mountNvidia\(ctx, \{/)
-  assert.match(source, /const NVIDA_SERVICE_KEY = 'nvProbePanel'/)
-  assert.match(source, /const NVIDA_NAMESPACE = 'nvprobe'/)
+  assert.match(source, /const NVIDIA_SERVICE_KEY = 'nvProbePanel'/)
+  assert.match(source, /const NVIDIA_NAMESPACE = 'nvprobe'/)
   // A failed NVIDIA mount must not take the opencode-go half down with it.
   assert.match(source, /NVIDIA 探活面板未挂载/)
 })
@@ -251,7 +262,7 @@ test('contract: the host mounts the nvidia service beside opencode-go', () => {
 test('contract: the NVIDIA tab is only mounted while selected', () => {
   const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
   // Mounting it unconditionally would keep a hidden tab polling the host.
-  assert.match(client, /onNvidia \? h\(NvTab, \{ active: true \}\) : null/)
+  assert.match(client, /onNvidia \? h\(NvTab\) : null/)
   assert.match(client, /\{ id: 'nvidia', label: T\.tabNvidia \}/)
 })
 
@@ -308,4 +319,176 @@ test('manifest: the NVIDIA host modules ship with the package', () => {
   }
   assert.ok(pkg.exports['./typert'] === './typert.host.js')
   assert.ok(pkg.exports['./client'] === './client.js')
+})
+
+// ── the method-table drift guard is real ────────────────────────────────────
+
+test('nv drift: a missing method is reported, an implemented table is empty', () => {
+  // The old mount hardcoded `missing: []`, so drift was invisible: a renamed
+  // method shipped as a silent Remote 404 instead of a log line.
+  assert.deepEqual(methodGap([{ method: 'refresh' }, { method: 'status' }], { refresh() {} }), ['status'])
+  assert.deepEqual(methodGap([{ method: 'refresh' }], { refresh() {} }), [])
+  assert.deepEqual(methodGap(NV_METHODS, {}), ['refresh', 'status'])
+  // Degenerate input must not throw at mount time.
+  assert.deepEqual(methodGap(null, null), [])
+  assert.deepEqual(methodGap([{}], null), [undefined])
+})
+
+test('nv drift: the declared table is fully implemented at mount', () => {
+  const { service, missing } = mountNvidia(fakeNvCtx().ctx, {
+    relay: { fetch: async () => ({ ok: false, status: 500 }) },
+  })
+  assert.deepEqual(missing, [], `service must implement every NV_METHODS entry`)
+  for (const name of NV_METHOD_NAMES) {
+    assert.equal(typeof service[name], 'function', `service.${name} missing`)
+  }
+})
+
+test('nv drift: the gap is computed from the table, not hardcoded', () => {
+  const source = readFileSync(new URL('../nvidia.js', import.meta.url), 'utf8')
+  assert.match(source, /missing: methodGap\(NV_METHODS, service\)/)
+  assert.doesNotMatch(source, /missing: \[\]/)
+})
+
+test('nv dispose: the host registers the dispose with the fiber teardown', () => {
+  const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  // Without this, an unload leaves a probe that can still write the catalog.
+  assert.match(source, /ctx\.effect\(\(\) => \(\) => mounted\.dispose\(\)\)/)
+  // …and the run stops mid-flight instead of completing into a write.
+  assert.match(readFileSync(new URL('../nvidia.js', import.meta.url), 'utf8'),
+    /timeoutSignal\(TIMEOUT_MS, signal\)/)
+})
+
+// ── dispose: an unloaded half leaves no running probe ──────────────────────
+
+/**
+ * A Cordis context with just enough surface for mountNvidia: a fake editor
+ * that records its writes, fake credentials, and a relay whose probe requests
+ * hang until the signal aborts — the exact shape of "dispose mid-flight".
+ */
+function fakeNvCtx({ route = {}, key = 'k' } = {}) {
+  const writes = []
+  const routes = { nvidia: route }
+  const services = {}
+  const ctx = {
+    configEditor: {
+      configuration: () => [{
+        entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai' } },
+        inherited: {},
+        override: { providers: { nvidia: route } },
+      }],
+      async edit(entry, fn) {
+        const next = fn({ providers: { nvidia: route } }, {})
+        routes.nvidia = next.providers.nvidia
+        writes.push(next)
+      },
+    },
+    credentials: { resolve: async () => ({ value: key }) },
+    provide: (k, v) => { services[k] = v },
+  }
+  return { ctx, writes, routes, services }
+}
+
+/** A relay whose /models listing answers and whose probes hang on the signal. */
+function hangingRelay() {
+  const probes = []
+  return {
+    probes,
+    async fetch(url, init) {
+      if (String(url).endsWith('/models')) {
+        return {
+          ok: true, status: 200,
+          json: async () => ({ data: [{ id: 'a/1' }, { id: 'a/2' }, { id: 'a/3' }] }),
+        }
+      }
+      probes.push(String(url))
+      return new Promise((resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+        })
+      })
+    },
+  }
+}
+
+test('nv dispose: an in-flight run stops without writing the catalog', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'og-nv-dispose-'))
+  const prev = process.env.NVIDIA_BUDDY_STATE
+  process.env.NVIDIA_BUDDY_STATE = join(dir, 'nv-state.json')
+  try {
+    const relay = hangingRelay()
+    const { ctx, writes } = fakeNvCtx({ route: { models: ['a/1'] } })
+    const mounted = mountNvidia(ctx, { relay })
+    assert.equal(typeof mounted.dispose, 'function', 'mount must hand back a dispose handle')
+
+    const inflight = mounted.service.refresh()
+    // Let the run reach the probe phase.
+    for (let i = 0; i < 50 && relay.probes.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    assert.ok(relay.probes.length > 0, 'a probe must be in flight')
+    mounted.dispose()
+
+    const result = await inflight
+    assert.deepEqual(result, { started: false, reason: 'disposed' })
+    assert.equal(writes.length, 0, 'no catalog write may happen after dispose')
+    // The verdict file must not be written either.
+    assert.throws(() => readFileSync(process.env.NVIDIA_BUDDY_STATE, 'utf8'), /ENOENT/)
+    assert.equal(mounted.service.status ? (await mounted.service.status()).running : true, false)
+  } finally {
+    if (prev === undefined) delete process.env.NVIDIA_BUDDY_STATE
+    else process.env.NVIDIA_BUDDY_STATE = prev
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('nv dispose: status() returns lastRun as a copy, like progress', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'og-nv-status-'))
+  const prev = process.env.NVIDIA_BUDDY_STATE
+  process.env.NVIDIA_BUDDY_STATE = join(dir, 'nv-state.json')
+  try {
+    const relay = {
+      fetch: async (url) => (String(url).endsWith('/models')
+        ? { ok: false, status: 500 }
+        : { ok: false, status: 404, text: async () => '{"error":{"message":"nope"}}' }),
+    }
+    const { ctx } = fakeNvCtx({ route: { models: [] } })
+    const mounted = mountNvidia(ctx, { relay })
+    // A listing that fails still probes the route's own ids; there are none,
+    // so the run stores its error row.
+    await mounted.service.refresh()
+    const first = await mounted.service.status()
+    assert.ok(first.lastRun && first.lastRun.error, 'an error row must be stored')
+    first.lastRun.error = 'tampered'
+    const second = await mounted.service.status()
+    assert.notEqual(second.lastRun.error, 'tampered', 'status() must hand out a copy')
+    assert.ok(Object.isFrozen(mounted.service.typertRemote), 'gateway descriptor stays frozen')
+  } finally {
+    if (prev === undefined) delete process.env.NVIDIA_BUDDY_STATE
+    else process.env.NVIDIA_BUDDY_STATE = prev
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ── the deliberate 401 kind ────────────────────────────────────────────────
+
+test('contract: the auth kind documents that nothing consumes it', () => {
+  const source = readFileSync(new URL('../nvidia.js', import.meta.url), 'utf8')
+  const fnAt = source.indexOf('export function classifyStatus')
+  // Start at the doc comment, not at the keyword: the explanation lives above.
+  const block = source.slice(source.lastIndexOf('/**', fnAt), source.indexOf('export function displayName'))
+  assert.match(block, /`auth` kind is a dead end by design/)
+  assert.match(block, /401 is a credential fault, not a\s*\n\s*\*\s*model verdict/)
+  // And the behavior still holds: nothing downstream can mistake it for a
+  // model verdict.
+  assert.equal(classifyStatus(401), 'auth')
+  assert.deepEqual(usableIds({ results: { 'a/1': { kind: 'auth' } }, order: ['a/1'] }), [])
+})
+
+// ── module surface ────────────────────────────────────────────────────────
+
+test('nv module: no default export, named imports only', () => {
+  assert.equal(nvidiaModule.default, undefined, 'the default export was unused; dropped')
+  assert.equal(typeof nvidiaModule.mountNvidia, 'function')
+  assert.equal(nvidiaModule.NV_ROUTE, NV_ROUTE)
 })
