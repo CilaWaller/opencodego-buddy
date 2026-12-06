@@ -12,7 +12,7 @@ const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
 
-const repo = path.resolve(__dirname, '..')
+const repo = process.env.REPO_ROOT ? path.resolve(process.env.REPO_ROOT) : path.resolve(__dirname, '..')
 const pkg = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8'))
 const zip = path.resolve(process.argv[2] || path.join(repo, '..', '_archives', `opencodego-buddy-${pkg.version}.zip`))
 const staging = path.join(os.tmpdir(), `opencodego-buddy-verify-${pkg.version}`)
@@ -117,28 +117,77 @@ for (const file of ['locale/zh.json', 'client.js', 'docs/DETAIL.md', 'awesome-en
 
 // ── 5. awesome-entry.yml parses and has no colon trap ───────────────────
 console.log('\n[5] awesome-entry.yml')
-// 冒号陷阱：`en: 'text with: colon'` 里未被引号包住的冒号+空格会被解析成嵌套 key，
-// 整段描述散掉。CI 的 validate job 只认远端字节，所以这里按行做结构检查。
+// 冒号陷阱：`en: 'text with: colon'` 里未被引号包住的冒号+空格会被 YAML 解析成
+// 嵌套 key，整段描述散掉。CI 的 validate job 只认远端字节，所以本地必须真解析。
+// 装了 js-yaml 用它；没装就用下面这个只覆盖本文件形态的小解析器（同样会拒绝陷阱）。
 const yamlLoad = (() => {
   try { return require('js-yaml').load } catch { /* not installed — fall back below */ }
   return null
 })()
-const entry = yamlLoad ? yamlLoad(yml) : null
-if (entry) {
-  check(entry.name === 'CilaWaller/opencodego-buddy', 'name', String(entry.name))
-  check(entry.url === 'https://github.com/CilaWaller/opencodego-buddy', 'url', String(entry.url))
-  check(typeof entry.description?.en === 'string' && entry.description.en.length > 80, 'en description')
-  check(typeof entry.description?.zh === 'string' && entry.description.zh.length > 40, 'zh description')
-} else {
-  console.log('  ..  js-yaml unavailable — structural check only')
-  for (const line of yml.split('\n')) {
-    const m = line.match(/^(\s*)([a-z]+):\s*(.*)$/)
-    if (!m) continue
-    check(m[3] === '' || m[3].startsWith("'") || m[3].startsWith('"'),
-      `value is quoted: ${m[2]}`, m[3].slice(0, 24))
+
+function parseEntryYaml(text) {
+  const out = {}
+  let parent = null
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.replace(/#.*$/, '').replace(/\s+$/, '')
+    if (!line.trim()) continue
+    const m = line.match(/^(\s*)([A-Za-z_][\w-]*):(?:\s+(.*))?$/)
+    if (!m) throw new Error(`not a key/value line: ${line}`)
+    const [, indent, key, rest] = m
+    const value = (rest ?? '').trim()
+    if (value.startsWith("'")) {
+      // Single-quoted YAML scalar: '' is an escaped quote, and the value may
+      // safely contain ': '.
+      const body = value.slice(1)
+      let scalar = ''
+      let closed = false
+      for (let i = 0; i < body.length; i += 1) {
+        if (body[i] === "'") {
+          if (body[i + 1] === "'") { scalar += "'"; i += 1; continue }
+          closed = true
+          break
+        }
+        scalar += body[i]
+      }
+      if (!closed) throw new Error(`unterminated quoted value for ${key}`)
+      if (indent.length === 0) out[key] = scalar
+      else parent[key] = scalar
+      continue
+    }
+    if (value === '') {
+      parent = {}
+      out[key] = parent
+      continue
+    }
+    // Unquoted scalar: a colon followed by a space here would start a nested
+    // mapping, i.e. exactly the awesome-dsh-plugin rejection this file hit once.
+    if (/:(\s|$)/.test(value)) {
+      throw new Error(`unquoted colon+space in ${key}: ${value.slice(0, 40)}`)
+    }
+    if (indent.length === 0) out[key] = value
+    else parent[key] = value
   }
-  check(yml.includes("name: 'CilaWaller/opencodego-buddy'") || yml.includes('name: CilaWaller/opencodego-buddy'), 'name line')
+  return out
 }
+
+const entry = yamlLoad ? yamlLoad(yml) : parseEntryYaml(yml)
+check(entry?.name === 'CilaWaller/opencodego-buddy', 'name', String(entry?.name))
+check(entry?.url === 'https://github.com/CilaWaller/opencodego-buddy', 'url', String(entry?.url))
+check(entry?.category === 'model', 'category', String(entry?.category))
+check(String(entry?.icon).startsWith('https://raw.githubusercontent.com/'), 'icon is a GitHub raw link')
+check(typeof entry?.description?.en === 'string' && entry.description.en.length > 80, 'en description',
+  `${entry?.description?.en?.length ?? 0} chars`)
+check(typeof entry?.description?.zh === 'string' && entry.description.zh.length > 40, 'zh description',
+  `${entry?.description?.zh?.length ?? 0} chars`)
+
+// 阴性对照：证明"冒号陷阱"这一关是活的。
+const rejectsColonTrap = (() => {
+  try {
+    parseEntryYaml("name: 'CilaWaller/opencodego-buddy'\ncategory: model\nnote: text with: colon\n")
+    return false
+  } catch { return true }
+})()
+check(rejectsColonTrap, 'the colon trap is rejected (negative control)')
 
 // ── 6. the version agrees everywhere ────────────────────────────────────
 console.log('\n[6] version')

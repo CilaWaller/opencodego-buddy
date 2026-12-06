@@ -2,6 +2,8 @@
 //
 // 用法：node scripts/pack.cjs [输出目录]
 //   输出目录默认 <仓库上级>/_archives；产物名 opencodego-buddy-<version>.zip
+//   REPO_ROOT=<目录> 可指定要打包的源码树（默认仓库本身），用于从某个提交
+//   的干净工作树打包发布物，与正在进行中的编辑互不干扰。
 //
 // 打包前必须满足（否则直接抛错）：
 //   1. files 里每条都在磁盘上（glob 至少命中一个）；
@@ -13,7 +15,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 
-const repo = path.resolve(__dirname, '..')
+const repo = process.env.REPO_ROOT ? path.resolve(process.env.REPO_ROOT) : path.resolve(__dirname, '..')
 const pkg = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8'))
 const version = pkg.version
 const outDir = path.resolve(process.argv[2] || path.join(repo, '..', '_archives'))
@@ -64,12 +66,14 @@ if (process.env.PACK_CHECK_ONLY === '1') {
   process.exit(0)
 }
 
-// Stage outside the repo so the working tree stays clean, and with a stable
-// root folder. Zip through .NET's ZipFile rather than tar: tar silently
-// dropped three of the eighteen files (the installer and its guide), which
-// would have shipped a package that cannot install itself.
-const staging = path.join(os.tmpdir(), `opencodego-buddy-pack-${version}`, 'opencodego-buddy')
-fs.rmSync(path.dirname(staging), { recursive: true, force: true })
+// Stage outside the repo so the working tree stays clean. The zip keeps a
+// single root folder (opencodego-buddy/) so an unzip lands one folder, the
+// same shape every earlier release had. Zip through .NET's ZipFile rather
+// than tar: tar silently dropped three of the eighteen files (the installer
+// and its guide), which would have shipped a package that cannot install itself.
+const packTmp = path.join(os.tmpdir(), `opencodego-buddy-pack-${version}`)
+const staging = path.join(packTmp, 'opencodego-buddy')
+fs.rmSync(packTmp, { recursive: true, force: true })
 for (const file of files) {
   const dest = path.join(staging, file)
   fs.mkdirSync(path.dirname(dest), { recursive: true })
@@ -82,7 +86,7 @@ fs.rmSync(out, { force: true })
 const ps = `
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$root = '${staging.replace(/\//g, '\\')}'
+$root = '${packTmp.replace(/\//g, '\\')}'
 $out = '${out.replace(/\//g, '\\')}'
 $zip = [IO.Compression.ZipFile]::Open($out, 'Create')
 try {
@@ -93,6 +97,6 @@ try {
 } finally { $zip.Dispose() }
 `
 execFileSync('powershell', ['-NoProfile', '-Command', ps], { stdio: 'inherit' })
-fs.rmSync(path.dirname(staging), { recursive: true, force: true })
+fs.rmSync(packTmp, { recursive: true, force: true })
 
 console.log(`packed -> ${out} (${fs.statSync(out).size} bytes, ${files.length} files)`)
