@@ -11,12 +11,15 @@
  *   3. Refresh  — the auto-refresh schedule, the sidebar entry switch, and a
  *                 compact session-header block;
  *   4. Usage    — local usage of both routes: route cards, today's numbers,
- *                 a month calendar, and the per-model speed table.
+ *                 a bar chart, and the per-model speed table.
  *
  * All work lives in the host services `ctx.get('remote.ogrefresh')` and
  * `ctx.get('remote.nvprobe')`; this module only renders and drives them.
- * Polling is 300ms while a refresh runs and 3s-5s when idle, so an open
- * settings page is not a background load, and a hidden tab polls nothing.
+ * Polling is 300ms while a refresh runs and 3s when idle (6s once the
+ * window is hidden — hidden only slows the panel-level status poll), and a
+ * tab that is not on screen polls nothing, because only the active tab is
+ * mounted: the card keeps its request rate proportional to what the reader
+ * can actually see.
  */
 window.__ModuleLoader__.load({
   id: 'opencodego-buddy',
@@ -36,6 +39,21 @@ window.__ModuleLoader__.load({
     const LOG_MAX = 400
     // Matches the host-side 60s cache; polling faster only repeats same data.
     const QUOTA_POLL_MS = 60_000
+    /**
+     * How a poller reacts to failures.
+     *
+     * A dead host must not be hammered at the idle cadence forever: each
+     * consecutive failure doubles the wait, capped so the retry never drifts
+     * out of the session. `POLL_FAIL_LIMIT` is where the panel-level status
+     * poll stops asking altogether and says the host is unavailable — the
+     * reader keeps an explicit retry, because a silent "idle" panel reads as
+     * "nothing to do" rather than "the host is gone".
+     */
+    const POLL_FAIL_LIMIT = 5
+    const POLL_FAIL_MAX_MS = 60_000
+    const pollDelay = (baseMs, fails) => (fails > 0
+      ? Math.min(baseMs * 2 ** (fails - 1), POLL_FAIL_MAX_MS)
+      : baseMs)
 
     const DEFAULT_SCHEDULE = { enabled: false, mode: 'daily', weekdays: [1], time: '09:00', intervalMin: 60 }
 
@@ -45,21 +63,19 @@ window.__ModuleLoader__.load({
       tabsLabel: '页面切换',
       tabRefresh: '刷新',
       tabLog: '日志',
-      tabQuota: '额度',
-      tabSession: '会话',
       subtitle: '保持 OpenCode Go 模型目录新鲜、可用',
       statusReady: '目录已就绪',
       statusIdle: '待命',
       statusWorking: '正在刷新目录',
       statusFailed: '刷新需要处理',
-      scheduleTitle: '自动刷新计划',
+      // Said when the status poll has given up on an unreachable host; the
+      // two lines are the same fact at two lengths (header line / notice).
+      hostUnavailable: '宿主服务不可用：已停止轮询。完全退出并重启 DSH，或点「重试」再试一次。',
+      hostDown: '宿主不可用',
+      retryPoll: '重试',
       scheduleHint: '选择适合你的更新频率',
-      activitySubtitle: '每次目录检查都会记录在这里',
       logEmptyTitle: '等待第一次刷新',
-      logEmptyHint: '点击「立即刷新」，这里会显示完整的检查过程。',
-      sessionSubtitle: '让 OpenCode 请求保持稳定的会话关联',
       sessionEmpty: '尚未产生会话请求',
-      quotaSubtitle: '三个时间窗口的剩余额度',
       logCount: (n) => `${n} 条记录`,
       refreshNow: '立即刷新',
       refreshing: '刷新中…',
@@ -83,8 +99,6 @@ window.__ModuleLoader__.load({
       dateLabel: (m, d, t) => `${m}月${d}日 ${t}`,
       cancel: '取消刷新',
       weekdayNames: ['日', '一', '二', '三', '四', '五', '六'],
-      sessionTitle: '会话头注入',
-      headerWritten: '已写入请求头',
       headerPending: '等待首次请求',
       statusLabel: '状态',
       sessionRunning: '运行中',
@@ -95,8 +109,6 @@ window.__ModuleLoader__.load({
       sidebarOn: '已显示',
       sidebarOff: '已隐藏',
       sidebarHint: '在左侧栏底部显示额度状态灯；关闭后不在侧栏显示，仍可在此查看。',
-      cardTitle: 'OpenCode',
-      logTitle: '实时刷新日志',
       clear: '清除',
       lastRefresh: '最近一次刷新',
       failed: (e) => `失败：${e}`,
@@ -130,7 +142,6 @@ window.__ModuleLoader__.load({
       nvColModel: '模型',
       nvColState: '状态',
       nvColMs: '延迟',
-      nvColNote: '说明',
       nvStateOk: '可用',
       nvStateDead: '不可用',
       nvStateSlow: '异常',
@@ -151,7 +162,6 @@ window.__ModuleLoader__.load({
       // ── usage page ──────────────────────────────────────────────────────
       tabUsage: '用量',
       usageSubtitle: '两个路由的真实对话用量与实测速度',
-      usageTitle: '本机用量',
       usageRange: (today, all) => `今日 ${today} 次 · 累计 ${all} 次`,
       usageRouteTitle: '按路由',
       usageStatTokens: '今日 token',
@@ -182,13 +192,7 @@ window.__ModuleLoader__.load({
       usageColTps: 'tok/s',
       usageColFail: '失败',
       usageTpsNone: '暂无实测',
-      usageTipInput: '输入',
-      usageTipOutput: '输出',
-      usageTipThink: '思考',
-      usageTipCalls: '请求',
       usageTipTps: '速度',
-      usageTipTtft: '首帧',
-      usageTipFail: '失败',
       usageRouteOg: 'OpenCode Go',
       usageRouteNv: 'NVIDIA',
       quotaSectionTitle: '订阅余额',
@@ -200,21 +204,19 @@ window.__ModuleLoader__.load({
       tabsLabel: 'Sections',
       tabRefresh: 'Refresh',
       tabLog: 'Log',
-      tabQuota: 'Quota',
-      tabSession: 'Session',
       subtitle: 'Keep your OpenCode Go model catalog fresh and usable',
       statusReady: 'Catalog ready',
       statusIdle: 'Idle',
       statusWorking: 'Refreshing catalog',
       statusFailed: 'Refresh needs attention',
-      scheduleTitle: 'Refresh schedule',
+      // Said when the status poll has given up on an unreachable host; the
+      // two lines are the same fact at two lengths (header line / notice).
+      hostUnavailable: 'Host service unavailable: polling stopped. Quit DSH fully and restart, or press “Retry”.',
+      hostDown: 'Host unavailable',
+      retryPoll: 'Retry',
       scheduleHint: 'Choose a cadence that works for you',
-      activitySubtitle: 'Every catalog check is recorded here',
       logEmptyTitle: 'Ready for the first refresh',
-      logEmptyHint: 'Choose “Refresh now” to see the full catalog check here.',
-      sessionSubtitle: 'Keep OpenCode requests on a stable session',
       sessionEmpty: 'No session requests yet',
-      quotaSubtitle: 'Remaining quota across all three windows',
       logCount: (n) => `${n} entr${n === 1 ? 'y' : 'ies'}`,
       refreshNow: 'Refresh now',
       refreshing: 'Refreshing…',
@@ -238,8 +240,6 @@ window.__ModuleLoader__.load({
       dateLabel: (m, d, t) => `${m}/${d} ${t}`,
       cancel: 'Cancel',
       weekdayNames: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
-      sessionTitle: 'Session header',
-      headerWritten: 'Header written',
       headerPending: 'Awaiting first request',
       statusLabel: 'Status',
       sessionRunning: 'Active',
@@ -250,8 +250,6 @@ window.__ModuleLoader__.load({
       sidebarOn: 'Visible',
       sidebarOff: 'Hidden',
       sidebarHint: 'Shows a quota status light in the sidebar footer; when hidden it stays available here.',
-      cardTitle: 'OpenCode',
-      logTitle: 'Live refresh log',
       clear: 'Clear',
       lastRefresh: 'Last refresh',
       failed: (e) => `Failed: ${e}`,
@@ -285,7 +283,6 @@ window.__ModuleLoader__.load({
       nvColModel: 'Model',
       nvColState: 'State',
       nvColMs: 'Latency',
-      nvColNote: 'Detail',
       nvStateOk: 'Usable',
       nvStateDead: 'Offline',
       nvStateSlow: 'Error',
@@ -306,7 +303,6 @@ window.__ModuleLoader__.load({
       // ── usage page ──────────────────────────────────────────────────────
       tabUsage: 'Usage',
       usageSubtitle: 'Real conversation usage and measured speed on both routes',
-      usageTitle: 'Local usage',
       usageRange: (today, all) => `${today} today · ${all} all time`,
       usageRouteTitle: 'By route',
       usageStatTokens: 'Tokens today',
@@ -337,13 +333,7 @@ window.__ModuleLoader__.load({
       usageColTps: 'tok/s',
       usageColFail: 'Failed',
       usageTpsNone: 'no sample',
-      usageTipInput: 'Input',
-      usageTipOutput: 'Output',
-      usageTipThink: 'Thinking',
-      usageTipCalls: 'Requests',
       usageTipTps: 'Rate',
-      usageTipTtft: 'TTFT',
-      usageTipFail: 'Failed',
       usageRouteOg: 'OpenCode Go',
       usageRouteNv: 'NVIDIA',
       quotaSectionTitle: 'Subscription balance',
@@ -586,6 +576,7 @@ window.__ModuleLoader__.load({
 .ogr-tab[data-active='1']{background:var(--dsw-alias-bg-canvas);color:var(--dsw-alias-label-primary);box-shadow:0 1px 2px var(--dsw-alias-border-l2);font-weight:600}
 .ogr-tabPanel{padding-top:12px}
 .ogr-notice{min-height:18px;margin:0 0 8px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
+.ogr-nvStatus{margin:0;min-width:0;flex:1 1 180px}
 .ogr-notice[data-tone='error']{color:var(--og-bad)}
 .ogr-progress{height:3px;margin-top:6px;border-radius:999px;background:var(--dsw-alias-border-l2);overflow:hidden}
 .ogr-progress-fill{height:100%;border-radius:999px;background:var(--dsw-alias-brand-primary,var(--og-accent));transition:width .2s}
@@ -811,6 +802,8 @@ window.__ModuleLoader__.load({
     const quotaSubs = new Set()
     let quotaTimer = null
     let quotaInFlight = null
+    // Consecutive quota-poll failures; drives the backoff, reset on success.
+    let quotaFails = 0
 
     // Sidebar-entry preference shared by the sidebar card (reads it) and the
     // Settings toggle (writes it). Kept at module scope so the two slot
@@ -846,12 +839,20 @@ window.__ModuleLoader__.load({
         try {
           const api = apiOf()
           const snapshot = unwrap(await api.usage(), 'usage')
+          quotaFails = 0
           if (snapshot) {
             quotaState = snapshot
             for (const notify of quotaSubs) notify(snapshot)
           }
-        } catch {
-          // Keep the last good snapshot on transient failures.
+        } catch (e) {
+          // "No data" and "could not read" are different states: the last good
+          // snapshot stays on screen, but the failure is recorded so the
+          // cards can say the read failed instead of silently repeating
+          // stale numbers that look live.
+          quotaFails += 1
+          const message = e && e.message ? e.message : String(e)
+          quotaState = { ...quotaState, error: message }
+          for (const notify of quotaSubs) notify(quotaState)
         } finally {
           quotaInFlight = null
           stopQuota()
@@ -859,7 +860,7 @@ window.__ModuleLoader__.load({
             quotaTimer = window.setTimeout(() => {
               quotaTimer = null
               void quotaPoll()
-            }, QUOTA_POLL_MS)
+            }, pollDelay(QUOTA_POLL_MS, quotaFails))
           }
         }
       })()
@@ -890,6 +891,10 @@ window.__ModuleLoader__.load({
         clock: [h('circle', { key: 'a', cx: 12, cy: 12, r: 9 }), h('path', { key: 'b', d: 'M12 7v5l3 2' })],
         link: [h('path', { key: 'a', d: 'M10 13a5 5 0 0 0 7.1.1l2-2a5 5 0 0 0-7.1-7.1l-1.1 1.1' }), h('path', { key: 'b', d: 'M14 11a5 5 0 0 0-7.1-.1l-2 2A5 5 0 0 0 12 20l1.1-1.1' })],
         activity: [h('path', { key: 'a', d: 'M3 12h4l2-7 4 14 2-7h6' })],
+        // The probe button asks for `pulse`: without this entry the icon
+        // fell through to `activity`, so the button silently wore the log's
+        // glyph and the two actions looked identical at a glance.
+        pulse: [h('path', { key: 'a', d: 'M2 12h3.5l2-6.5 3.5 13 2.5-6.5H22' })],
         terminal: [h('rect', { key: 'a', x: 3, y: 4, width: 18, height: 16, rx: 3 }), h('path', { key: 'b', d: 'm7 9 3 3-3 3M13 15h4' })],
         quota: [h('path', { key: 'a', d: 'M12 3v18M17 6.5c0-1.4-2.2-2.5-5-2.5S7 5.1 7 6.5 9.2 9 12 9s5 1.1 5 2.5-2.2 2.5-5 2.5-5 1.1-5 2.5S9.2 19 12 19s5-1.1 5-2.5' })],
       }
@@ -1131,10 +1136,12 @@ window.__ModuleLoader__.load({
     /**
      * The whole NVIDIA page.
      *
-     * `active` gates polling: only one tab renders at a time, so a hidden tab
-     * must not keep asking the host for a snapshot.
+     * No visibility flag of its own: the card renders the active tab only, so
+     * mounting is the switch. A page that is not on screen is unmounted, and
+     * an unmounted page polls nothing — a flag that is always `true` would
+     * only pretend to be that guarantee.
      */
-    function NvTab({ active }) {
+    function NvTab() {
       const [data, setData] = useState({
         running: false, progress: null, models: [], lastRun: null,
         route: null, routeError: null,
@@ -1151,15 +1158,17 @@ window.__ModuleLoader__.load({
       // ledger rides the same tick: it changes only when a real call finishes,
       // so 5s is already generous and no extra request is made for it.
       useEffect(() => {
-        if (!active) return undefined
         let stopped = false
         let timer = null
+        let fails = 0
         const tick = async () => {
           if (stopped) return
           try {
             const snapshot = unwrap(await nvApi().status(), 'status')
-            if (!stopped && snapshot) setData(snapshot)
+            if (!stopped && snapshot) { setData(snapshot); fails = 0 }
           } catch (e) {
+            // A failing poll doubles the wait instead of knocking every 5s.
+            fails += 1
             if (!stopped && e && e.message) setError(e.message)
           }
           // The ledger is optional history ridden along on the same tick. It
@@ -1181,12 +1190,14 @@ window.__ModuleLoader__.load({
             // No measured history available; the column reads as "—".
           }
           if (!stopped) {
-            timer = window.setTimeout(tick, busyRef.current ? 500 : 5000)
+            // A running probe stays fast: progress is the reason to be here.
+            const base = busyRef.current ? 500 : 5000
+            timer = window.setTimeout(tick, pollDelay(base, fails))
           }
         }
         void tick()
         return () => { stopped = true; if (timer) window.clearTimeout(timer) }
-      }, [active])
+      }, [])
 
       const doProbe = async () => {
         if (busy || data.running) return
@@ -1306,7 +1317,7 @@ window.__ModuleLoader__.load({
      * upstream. Probes are excluded by construction, so the numbers below are
      * conversation traffic and nothing synthetic.
      */
-    function UsagePage({ active }) {
+    function UsagePage() {
       useLocaleTick()
       const [data, setData] = useState(null)
       const [error, setError] = useState('')
@@ -1314,12 +1325,13 @@ window.__ModuleLoader__.load({
       /** Which span the bar chart draws: this day's hours, recent days, weeks. */
       const [range, setRange] = useState('day')
 
-      // Only the visible tab polls. 20s is generous for a page whose numbers
-      // move when a reply finishes, not when a second passes.
+      // Only the visible tab polls — it is mounted, and nothing else is. 20s is
+      // generous for a page whose numbers move when a reply finishes, not when
+      // a second passes.
       useEffect(() => {
-        if (!active) return undefined
         let stopped = false
         let timer = null
+        let fails = 0
         const tick = async () => {
           if (stopped) return
           try {
@@ -1327,17 +1339,23 @@ window.__ModuleLoader__.load({
             if (!stopped && snapshot) {
               setData(snapshot)
               setError('')
+              fails = 0
             }
           } catch (e) {
+            fails += 1
             if (!stopped && e && e.message) setError(e.message)
           }
-          if (!stopped) timer = window.setTimeout(tick, 20_000)
+          if (!stopped) timer = window.setTimeout(tick, pollDelay(20_000, fails))
         }
         void tick()
         return () => { stopped = true; if (timer) window.clearTimeout(timer) }
-      }, [active])
+      }, [])
 
-      if (error && !data) {
+      // Error first, empty second, and the two never compete: an unreadable
+      // ledger is not an empty ledger. Without this order a host that is down
+      // while an old (or empty) snapshot is in hand reads as "you have not
+      // used anything", which is a different and much quieter lie.
+      if (error && (!data || !data.hasData)) {
         // A host that has not reloaded its Remote route table answers this
         // method with a transport 404. Saying so plainly beats printing the
         // raw status line: the manifest is right, the process is stale.
@@ -1592,7 +1610,10 @@ window.__ModuleLoader__.load({
         // Eight whole weeks ending today, aggregated from the day buckets.
         // Each bucket is a rolling 7-day window, so the last bar always covers
         // a full week rather than a partial one that reads as a collapse.
-        const byDay = new Map([...data.days].sort((a, b) => a.day.localeCompare(b.day))
+        // Same guard as `hours` below: a malformed ledger payload must blank
+        // the chart, not throw while the page is being built.
+        const byDay = new Map([...(Array.isArray(data.days) ? data.days : [])]
+          .sort((a, b) => a.day.localeCompare(b.day))
           .map((day) => [day.day, day]))
         const weeks = []
         for (let back = 0; back < 8; back += 1) {
@@ -1619,7 +1640,8 @@ window.__ModuleLoader__.load({
         return finish(weeks.reverse(), T.usageChartRangeWeek)
       }
 
-      const days = [...data.days].sort((a, b) => a.day.localeCompare(b.day))
+      const days = [...(Array.isArray(data.days) ? data.days : [])]
+        .sort((a, b) => a.day.localeCompare(b.day))
       const byDay = new Map(days.map((day) => [day.day, day]))
       return finish(paddedDays(14, (day) => {
         const hit = byDay.get(day)
@@ -1631,9 +1653,14 @@ window.__ModuleLoader__.load({
 
     /** Calls recorded today across both routes. */
     function todayCalls(data) {
-      const today = data.days.find((d) => d.day === data.day)
+      // Defensive like every other field of this payload: `days` is the one
+      // array this page reads three times, and a ledger written by another
+      // version of the host may not carry it at all.
+      const days = Array.isArray(data.days) ? data.days : []
+      const today = days.find((d) => d.day === data.day)
       if (!today) return 0
-      return Object.keys(today.providers).reduce((sum, id) => sum + today.providers[id].calls, 0)
+      const providers = today.providers || {}
+      return Object.keys(providers).reduce((sum, id) => sum + providers[id].calls, 0)
     }
 
     /** Worst (slowest) mean first-token time among the routes that have one. */
@@ -1670,6 +1697,15 @@ window.__ModuleLoader__.load({
       })
       const [logs, setLogs] = useState([])
       const [error, setError] = useState('')
+      // Set when the status poll has given up on an unreachable host. It is
+      // separate from `error` (one user action failed) because the fix is
+      // different: the whole panel is blind, and it needs a retry, not a
+      // different action.
+      const [pollError, setPollError] = useState('')
+      // Bumping this re-arms the status poll after a give-up. An explicit
+      // number rather than a callback ref keeps the effect's contract simple:
+      // dep changed → cleanup (cancels the dead timer) → fresh poll.
+      const [pollKick, setPollKick] = useState(0)
       const [intervalEditing, setIntervalEditing] = useState(false)
       const [intervalDraft, setIntervalDraft] = useState(String(DEFAULT_SCHEDULE.intervalMin))
       const [tab, setTab] = useState('log')
@@ -1684,16 +1720,22 @@ window.__ModuleLoader__.load({
 
       // Incremental status poll. While a refresh runs we poll fast; otherwise
       // every 3s (6s when the window is hidden) and skip re-renders when the
-      // signature is unchanged.
+      // signature is unchanged. Repeated failures back off and, past
+      // POLL_FAIL_LIMIT, stop: a host that is gone must not be called every
+      // few seconds until the window is closed, and the panel must say so
+      // instead of sitting on "idle" forever.
       useEffect(() => {
         let stopped = false
         let timer = null
+        let fails = 0
         const tick = async () => {
           if (stopped) return
           try {
             const api = apiOf()
             const snapshot = unwrap(await api.status(cursorRef.current, epochRef.current), 'status')
             if (!stopped && snapshot) {
+              // The host answers again after a give-up: the retry succeeded.
+              if (pollError) setPollError('')
               runningRef.current = snapshot.running === true
               const sig = JSON.stringify({
                 r: snapshot.running,
@@ -1743,18 +1785,26 @@ window.__ModuleLoader__.load({
                 setSchedule((prev) => (sameSchedule(prev, next) ? prev : next))
               }
             }
-          } catch {
-            // panel not ready yet; keep polling
+          } catch (e) {
+            // A failure is either "the host is not up yet" (keep trying, but
+            // slower) or "the host is gone" (stop and say so). The count is
+            // what separates the two; anything else reports a permanent
+            // outage as an idle panel, which is the worst of both worlds.
+            fails += 1
+            if (fails >= POLL_FAIL_LIMIT) {
+              setPollError(e && e.message ? e.message : T.hostUnavailable)
+              return // no further tick: the reader gets a retry button
+            }
           }
           if (!stopped) {
             const hidden = typeof document !== 'undefined' && document.hidden
-            const delay = runningRef.current ? 300 : (hidden ? 6000 : 3000)
-            timer = window.setTimeout(tick, delay)
+            const base = runningRef.current ? 300 : (hidden ? 6000 : 3000)
+            timer = window.setTimeout(tick, pollDelay(base, fails))
           }
         }
         void tick()
         return () => { stopped = true; if (timer) window.clearTimeout(timer) }
-      }, [])
+      }, [pollKick])
 
       // Keep the numeric draft in sync while the user is not typing in it.
       useEffect(() => {
@@ -1769,6 +1819,14 @@ window.__ModuleLoader__.load({
       }, [logs.length])
 
       const api = () => apiOf()
+
+      // Manual retry for a poll that gave up. Re-running the effect is the
+      // retry: the old timer is cancelled by its cleanup, and the fresh run
+      // starts with its failure count back at zero.
+      const retryPoll = () => {
+        setPollError('')
+        setPollKick((n) => n + 1)
+      }
 
       const doRefresh = async () => {
         if (status.running) return
@@ -1796,7 +1854,8 @@ window.__ModuleLoader__.load({
       }
 
       const saveSchedule = async (next) => {
-        setSchedule(next)
+        const confirmed = schedule
+        setSchedule(next) // optimistic
         localEditUntil.current = Date.now() + 2500
         setError('')
         try {
@@ -1810,6 +1869,10 @@ window.__ModuleLoader__.load({
           })
         } catch (e) {
           setError(e.message)
+          // The host never accepted the change, so the optimistic value must
+          // not survive it: leaving it up shows a schedule that will never
+          // run, exactly the failure the sidebar switch already reverts.
+          setSchedule(confirmed)
         }
       }
 
@@ -2034,6 +2097,30 @@ window.__ModuleLoader__.load({
       const onUsage = tab === 'usage'
       const showActions = tab === 'log' || tab === 'refresh'
 
+      // While the status poll is blind, the header's job is the outage and
+      // the way out of it — not a refresh action that cannot reach the host
+      // and would only fail a second time.
+      const headActions = pollError
+        ? h('div', { className: 'ogr-headActions' },
+          h('span', { className: 'ogr-notice', 'data-tone': 'error' }, T.hostUnavailable),
+          h('button', {
+            className: 'ogr-btn', title: T.retryPoll, onClick: retryPoll,
+          }, T.retryPoll))
+        : showActions
+          ? h('div', { className: 'ogr-headActions' },
+            h('button', {
+              className: 'ogr-btn ogr-btn-primary', disabled: status.running,
+              title: T.refreshHint, onClick: doRefresh,
+            }, h(Icon, { name: 'refresh', size: 14 }), status.running ? T.refreshing : T.refreshNow),
+            // Cancel stays mounted (disabled when idle) so the row never
+            // changes height when a refresh starts or ends.
+            h('button', {
+              className: 'ogr-btn', title: T.cancel,
+              disabled: !status.running, onClick: doAbort,
+            }, T.cancel),
+          )
+          : null
+
       return h('div', { className: 'ogr-root' },
         h('style', null, css),
         h('div', { className: 'ogr-card' },
@@ -2044,23 +2131,13 @@ window.__ModuleLoader__.load({
                 onNvidia ? T.nvSubtitle : onUsage ? T.usageSubtitle : T.subtitle),
               h('span', {
                 className: 'ogr-statusLine',
-                'data-tone': onNvidia || onUsage ? 'idle' : stateTone,
+                'data-tone': pollError ? 'bad' : (onNvidia || onUsage ? 'idle' : stateTone),
               },
                 h('span', { className: 'ogr-statusDot' }),
-                onNvidia ? T.tabNvidia : onUsage ? T.tabUsage : stateText),
+                pollError ? T.hostDown
+                  : onNvidia ? T.tabNvidia : onUsage ? T.tabUsage : stateText),
             ),
-            showActions ? h('div', { className: 'ogr-headActions' },
-              h('button', {
-                className: 'ogr-btn ogr-btn-primary', disabled: status.running,
-                title: T.refreshHint, onClick: doRefresh,
-              }, h(Icon, { name: 'refresh', size: 14 }), status.running ? T.refreshing : T.refreshNow),
-              // Cancel stays mounted (disabled when idle) so the row never
-              // changes height when a refresh starts or ends.
-              h('button', {
-                className: 'ogr-btn', title: T.cancel,
-                disabled: !status.running, onClick: doAbort,
-              }, T.cancel),
-            ) : null,
+            headActions,
           ),
           h('div', { className: 'ogr-body' },
             h('div', { className: 'ogr-tabs', role: 'tablist', 'aria-label': T.tabsLabel },
@@ -2078,11 +2155,11 @@ window.__ModuleLoader__.load({
               tab === 'log' ? h('div', null, logPage, h(QuotaCards)) : null,
               // Mounted only while visible: a hidden tab must not poll, and the
               // host has no way to know which tab the user is on.
-              onNvidia ? h(NvTab, { active: true }) : null,
+              onNvidia ? h(NvTab) : null,
               tab === 'refresh'
                 ? h('div', null, refreshPage, h(SidebarToggle), sessionPage)
                 : null,
-              onUsage ? h(UsagePage, { active: true }) : null,
+              onUsage ? h(UsagePage) : null,
             ),
           ),
         ),

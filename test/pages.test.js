@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
 
 const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 
@@ -78,10 +79,37 @@ test('usage page: both routes are named before any number', () => {
 })
 
 test('usage page: the ledger method is the only data source', () => {
-  assert.match(client, /apiOf\(\)\.ledger\(\)/)
+  // The old assertion matched the whole file, so the NVIDIA page's ledger
+  // call (its speed column rides the same tick) satisfied it. Scope the sweep
+  // to the function that actually owns the page.
+  const usageBody = functionBody('UsagePage')
+  assert.match(usageBody, /apiOf\(\)\.ledger\(\)/)
+  const called = [...usageBody.matchAll(/apiOf\(\)\.(\w+)\(/g)].map((m) => m[1]).sort()
+  assert.deepEqual(called, ['ledger'], 'the usage page calls the ledger and nothing else')
   // Nothing on this page may reach an upstream: the note says so in words.
   assert.match(client, /T\.usageScope/)
 })
+
+test('usage page: the nvidia page owns the other ledger call', () => {
+  // Same method, different owner: the probe page reads the ledger for its
+  // measured-rate column, and the two must not be confused for each other.
+  const nvBody = functionBody('NvTab')
+  assert.match(nvBody, /apiOf\(\)\.ledger\(\)/, 'the speed column reads the ledger')
+  assert.match(nvBody, /ledger rides the same tick/)
+  const nvCalls = [...nvBody.matchAll(/apiOf\(\)\.(\w+)\(/g)].map((m) => m[1]).sort()
+  assert.deepEqual(nvCalls, ['ledger'], 'the probe page reaches only the ledger this way')
+})
+
+/** The body of one client function, from its declaration to the next top-level one. */
+function functionBody(name) {
+  const start = client.indexOf(`function ${name}(`)
+  assert.ok(start > 0, `${name} exists`)
+  const next = client.indexOf('\n    function ', start + 10)
+  const nextDoc = client.indexOf('\n    /**', start + 10)
+  const ends = [next, nextDoc].filter((i) => i > start)
+  assert.ok(ends.length > 0, `${name} has an end`)
+  return client.slice(start, Math.min(...ends))
+}
 
 test('usage page: the usage chart draws bars for hour, day and week', () => {
   assert.match(client, /const \[range, setRange\] = useState\('day'\)/)
@@ -104,4 +132,587 @@ test('usage: the host declares the ledger method and the client declares it too'
   const { METHODS } = await import('../methods.js')
   assert.ok(METHODS.some((m) => m.method === 'ledger'))
   assert.match(client, /desc\('ledger'\)/)
+})
+
+// ── polling: who calls the host, and when ─────────────────────────────────
+
+test('polling: all four pollers count their failures and back off, never hammering at the idle rate', () => {
+  // A dead host must not be knocked at 3s/5s/20s/60s forever: each poller
+  // keeps a failure count and doubles its wait, capped.
+  assert.match(client, /const pollDelay = \(baseMs, fails\)/)
+  assert.match(client, /POLL_FAIL_MAX_MS/)
+  const callSites = [...client.matchAll(/pollDelay\(/g)].length
+  assert.equal(callSites, 4, 'the helper is called by all four pollers (quota, nvidia, usage, panel status)')
+  assert.match(client, /pollDelay\(QUOTA_POLL_MS, quotaFails\)/)
+  assert.match(client, /pollDelay\(base, fails\)/)
+  assert.match(client, /pollDelay\(20_000, fails\)/)
+  // The panel-level poll is the one that gives up and offers a retry:
+  // "idle forever" is what a dead host used to look like.
+  assert.match(client, /fails >= POLL_FAIL_LIMIT/)
+  assert.match(client, /setPollError\(/)
+  assert.match(client, /setPollKick\(/)
+})
+
+test('polling: the dead `active` switch is gone from the two tab pages', () => {
+  // It was passed as a literal `true` at both call sites, so its guard could
+  // never be false: a switch that never turns anything off.
+  assert.doesNotMatch(client, /\{ active: true \}/)
+  assert.doesNotMatch(client, /function NvTab\(\{ active \}\)/)
+  assert.doesNotMatch(client, /function UsagePage\(\{ active \}\)/)
+  assert.doesNotMatch(client, /if \(!active\) return/)
+  assert.doesNotMatch(client, /\}, \[active\]\)/)
+  assert.match(client, /onNvidia \? h\(NvTab\) : null/)
+  assert.match(client, /onUsage \? h\(UsagePage\) : null/)
+})
+
+test('docs: the header comment describes the polling that actually exists', () => {
+  // It used to claim "a hidden tab polls nothing" as a property of the window
+  // being hidden. Nothing here listens for visibilitychange: a hidden window
+  // slows the panel-level status poll from 3s to 6s, and what really stops a
+  // page from polling is that only the active tab is mounted.
+  assert.match(client, /window is hidden — hidden only slows the panel-level status poll/)
+  assert.doesNotMatch(client, /a hidden tab polls nothing/)
+  // The calendar it also mentioned is gone; the bar chart replaced it.
+  assert.doesNotMatch(client, /a month calendar/)
+  assert.match(client, /a bar chart, and the per-model speed table/)
+})
+
+test('nvidia page: the probe button wears its own icon, not the log glyph', () => {
+  // It asked for `pulse`, which the Icon map did not define, so the button
+  // silently wore the log's activity glyph and the two looked identical.
+  assert.match(client, /h\(Icon, \{ name: 'pulse', size: 15 \}\)/)
+  assert.match(client, /pulse: \[h\('path'/)
+  const paths = client.slice(client.indexOf('function Icon('), client.indexOf('function SwitchControl('))
+  assert.ok(/pulse:/.test(paths), 'pulse is one of the map\'s own entries')
+  assert.notEqual(paths.match(/activity: \[h\('path', \{ key: 'a', d: '([^']+)'/)[1],
+    paths.match(/pulse: \[h\('path', \{ key: 'a', d: '([^']+)'/)[1],
+    'pulse draws a different path from activity')
+})
+
+// ── render smoke tests over a minimal React runtime ───────────────────────
+//
+// The same idea as render.test.js — walk every page's render path and fail
+// loudly if one throws — pointed at the questions the static checks above
+// cannot answer: which host calls a page makes, how it reacts to a host that
+// stops answering, and whether an unmounted tab really stops polling.
+//
+// Two things this runtime adds on top of the render suite's: unmount (a path
+// that disappears from the tree has its effect cleanups run, as React does),
+// and a controllable clock (window.setTimeout queues instead of firing), so a
+// poll can be stepped tick by tick.
+
+function createRuntime() {
+  const instances = new Map()
+  const visited = new Set()
+  let renders = 0
+  let lastError = null
+
+  const useState = (init) => {
+    const inst = current()
+    const i = inst.cursor
+    inst.cursor += 1
+    if (!(i in inst.hooks)) inst.hooks[i] = typeof init === 'function' ? init() : init
+    const set = (value) => {
+      inst.hooks[i] = typeof value === 'function' ? value(inst.hooks[i]) : value
+      scheduleRender()
+    }
+    return [inst.hooks[i], set]
+  }
+
+  const useRef = (init) => {
+    const inst = current()
+    const i = inst.cursor
+    inst.cursor += 1
+    if (!(i in inst.hooks)) inst.hooks[i] = { current: init }
+    return inst.hooks[i]
+  }
+
+  const useEffect = (fn, deps) => {
+    const inst = current()
+    const i = inst.cursor
+    inst.cursor += 1
+    const prev = inst.hooks[i]
+    const changed = !prev || !deps || deps.length !== prev.deps.length
+      || deps.some((d, k) => d !== prev.deps[k])
+    if (!changed) return
+    // A re-run cancels the previous effect first: the pollers rely on this to
+    // stop their timer when their deps change.
+    if (prev && typeof prev.cleanup === 'function') prev.cleanup()
+    inst.hooks[i] = { deps }
+    const ret = fn()
+    if (typeof ret === 'function') inst.hooks[i].cleanup = ret
+  }
+
+  let holder = null
+  const current = () => holder
+
+  let pending = false
+  const scheduleRender = () => {
+    if (pending) return
+    pending = true
+    queueMicrotask(() => {
+      pending = false
+      if (root) renderRoot()
+    })
+  }
+
+  let root = null
+  function renderRoot() {
+    renders += 1
+    visited.clear()
+    try {
+      root.output = walk(root.element, 'root')
+    } catch (e) {
+      // Recorded, not swallowed: a page that throws mid-render must fail the
+      // test that stepped it, not the microtask that happened to run it.
+      lastError = e
+    }
+    for (const [path, inst] of instances) {
+      if (visited.has(path)) continue
+      for (const hook of inst.hooks) {
+        if (hook && typeof hook.cleanup === 'function') hook.cleanup()
+      }
+      instances.delete(path)
+    }
+  }
+
+  function walk(element, path) {
+    if (element === null || element === undefined || typeof element === 'boolean') return null
+    if (typeof element === 'string' || typeof element === 'number') return String(element)
+    if (Array.isArray(element)) {
+      return element.map((child, index) => walk(child, `${path}[${index}]`))
+    }
+    const { type, props, children } = element
+    if (typeof type === 'function') {
+      visited.add(path)
+      let instance = instances.get(path)
+      if (!instance) {
+        instance = { hooks: [], cursor: 0 }
+        instances.set(path, instance)
+      }
+      instance.cursor = 0
+      const previous = holder
+      holder = instance
+      let output
+      try {
+        output = type(props || {})
+      } finally {
+        holder = previous
+      }
+      return walk(output, `${path}>`)
+    }
+    return {
+      type,
+      props: props || {},
+      children: (children || []).map((child, index) => walk(child, `${path}/${index}`)),
+    }
+  }
+
+  const createElement = (type, props, ...children) => ({ type, props, children })
+
+  return {
+    react: { createElement, Fragment: 'Fragment', useState, useRef, useEffect },
+    mount(element) {
+      root = { element, output: null }
+      renderRoot()
+      return root
+    },
+    /** The tree as it stands, the way a test reaches into what is on screen. */
+    get output() { return root ? root.output : null },
+    get renderCount() { return renders },
+    get error() { return lastError },
+    /** Assert the last walk finished cleanly: a thrown page is a bug. */
+    assertClean(where) {
+      assert.equal(lastError, null, `${where} rendered without throwing${lastError ? `: ${lastError.message}` : ''}`)
+    },
+    text(node, out = []) {
+      if (node === null || node === undefined) return out
+      if (typeof node === 'string') { out.push(node); return out }
+      if (Array.isArray(node)) { for (const child of node) this.text(child, out); return out }
+      if (node.children) { for (const child of node.children) this.text(child, out) }
+      return out
+    },
+  }
+}
+
+/** Host-side Remote stubs: enough shape for every page to render. */
+function remoteStubs() {
+  const resetAt = new Date(Date.now() + 3600_000).toISOString()
+  return {
+    'remote.ogrefresh': {
+      status: async () => ({
+        running: false,
+        progress: null,
+        logs: [{ seq: 1, at: new Date().toISOString(), level: 'info', message: '开始刷新目录' }],
+        logSeq: 1,
+        logEpoch: 1,
+        lastResult: { at: new Date().toISOString(), ok: true, count: 3, elapsedMs: 812, added: [], removed: [] },
+        schedule: {
+          enabled: true, mode: 'daily', weekdays: [1], time: '09:00', intervalMin: 60,
+          nextFire: { kind: 'daily', at: resetAt },
+        },
+        prefs: { sidebar: true },
+        session: { hits: 0, lastAt: null, lastProvider: null, lastModel: null, lastHeader: null, headerName: 'x-opencode-session' },
+      }),
+      usage: async () => ({
+        state: 'ok', error: null,
+        windows: {
+          rolling: { found: true, remainingPercent: 42, usedPercent: 58, resetsAt: resetAt },
+          weekly: { found: true, remainingPercent: 71, usedPercent: 29, resetsAt: resetAt },
+          monthly: { found: true, remainingPercent: 88, usedPercent: 12, resetsAt: resetAt },
+        },
+      }),
+      ledger: async () => ({
+        version: 1, hasData: true, day: '2026-12-05',
+        grand: { input: 12_400, output: 38_900, reasoning: 5_100, cacheRead: 2_000, calls: 128, failed: 3 },
+        today: { providers: { nvidia: { input: 300, output: 700, calls: 6, failed: 1 } }, models: [] },
+        providers: [
+          { id: 'opencode-go', calls: 96, input: 9_000, output: 30_000, reasoning: 4_000, failed: 1, tps: 34, avgTtft: 430 },
+          { id: 'nvidia', calls: 32, input: 3_400, output: 8_900, reasoning: 1_100, failed: 2, tps: 52, avgTtft: 790 },
+        ],
+        days: [
+          { day: '2026-12-03', total: 15_600, providers: { 'opencode-go': { input: 6_000, output: 9_000, calls: 22, failed: 1 } }, models: [] },
+          { day: '2026-12-04', total: 8_100, providers: { nvidia: { input: 2_400, output: 5_400, calls: 15, failed: 0 } }, models: [] },
+          { day: '2026-12-05', total: 2_300, providers: { 'opencode-go': { input: 700, output: 1_500, calls: 9, failed: 0 } }, models: [] },
+        ],
+        hours: Array.from({ length: 24 }, (_, hour) => ({
+          day: '2026-12-05', hour, total: hour === 10 ? 1_200 : 0, providers: {},
+        })),
+        models: [
+          { id: 'nvidia::m-a', provider: 'nvidia', model: 'm-a', calls: 32, input: 3_400, output: 8_900, reasoning: 1_100, failed: 2, tps: 52, avgTtft: 790, lastAt: Date.now() },
+        ],
+        last: { at: Date.now(), provider: 'nvidia', model: 'm-a', ok: true, input: 300, output: 700, ttftMs: 780, tps: 52 },
+        writable: true,
+      }),
+      refresh: async () => ({ started: true }),
+      abort: async () => ({ aborted: false }),
+      setSchedule: async (next) => next,
+      setSidebar: async (enabled) => ({ sidebar: enabled !== false }),
+      clearLogs: async () => ({ ok: true }),
+      refreshUsage: async () => ({}),
+    },
+    'remote.nvprobe': {
+      status: async () => ({
+        running: false, progress: null, route: { models: [] }, routeError: null,
+        lastRun: { at: new Date().toISOString(), elapsedMs: 4_200, error: null },
+        counts: { total: 3, ok: 2, dead: 1, slow: 0, inConfig: 2 },
+        models: [{ id: 'nvidia/m-a', kind: 'ok', ms: 320, status: 200, inConfig: true, note: '' }],
+      }),
+      refresh: async () => ({ started: true }),
+    },
+  }
+}
+
+/** Load the browser module in a sandbox whose timers are ours to step. */
+async function loadClient() {
+  const captured = {}
+  const queue = []
+  const delayLog = []
+  let seq = 0
+  const fakeWindow = {
+    __ModuleLoader__: { load: (mod) => { captured.mod = mod } },
+    setTimeout: (fn) => { seq += 1; queue.push({ id: seq, fn }); return seq },
+    clearTimeout: (id) => {
+      const at = queue.findIndex((timer) => timer.id === id)
+      if (at >= 0) queue.splice(at, 1)
+    },
+    innerWidth: 1280,
+    innerHeight: 900,
+  }
+  // Every delay the module asks for, in order: the backoff schedule is read
+  // straight off the calls rather than inferred from wall-clock time.
+  const timedWindow = new Proxy(fakeWindow, {
+    get(target, prop) {
+      if (prop === 'setTimeout') {
+        return (fn, ms) => {
+          delayLog.push(ms)
+          return fakeWindow.setTimeout(fn)
+        }
+      }
+      return target[prop]
+    },
+  })
+  const sandbox = {
+    console,
+    navigator: { languages: ['zh-CN'], language: 'zh-CN' },
+    document: { hidden: false },
+    window: timedWindow,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  }
+  sandbox.globalThis = sandbox
+  vm.runInNewContext(client, sandbox, { filename: 'client.js' })
+  assert.ok(captured.mod, 'the module registers itself')
+  return {
+    api: captured.mod.factory,
+    flush() {
+      const due = queue.splice(0, queue.length)
+      for (const timer of due) timer.fn()
+    },
+    delays: () => delayLog.slice(),
+  }
+}
+
+/** Mount the settings panel with counting, overridable host stubs. */
+async function loadPanel(counts, overrides) {
+  const runtime = createRuntime()
+  const { api, flush, delays } = await loadClient()
+  const remotes = remoteStubs()
+  if (overrides) overrides(remotes)
+  for (const namespace of Object.keys(remotes)) {
+    for (const name of Object.keys(remotes[namespace])) {
+      const fn = remotes[namespace][name]
+      const key = `${namespace}.${name}`
+      remotes[namespace][name] = async (...args) => {
+        counts[key] = (counts[key] || 0) + 1
+        return fn(...args)
+      }
+    }
+  }
+  const registered = []
+  const ctx = {
+    locale: { getLocale: () => ({ active: 'zh-CN' }), subscribe: () => () => {} },
+    effect: () => () => {},
+    slots: {
+      inject: (_name, register) => { registered.push(register()); return () => {} },
+      register: (meta, Component) => ({ meta, Component }),
+    },
+    remote: { $mount: async () => {} },
+    get: (key) => remotes[key],
+    on: () => () => {},
+  }
+  const { apply } = api((id) => {
+    if (id === 'react') return runtime.react
+    if (id === 'react/jsx-runtime') {
+      return { jsx: runtime.react.createElement, jsxs: runtime.react.createElement, Fragment: runtime.react.Fragment }
+    }
+    throw new Error(`unexpected require: ${id}`)
+  })
+  await apply(ctx)
+  const Panel = registered.find((entry) => entry.meta.name === 'settings.section').Component
+  const root = runtime.mount(runtime.react.createElement(Panel, {}))
+  return { runtime, root, flush, delays }
+}
+
+async function settle() {
+  for (let i = 0; i < 8; i += 1) await new Promise((resolve) => setImmediate(resolve))
+}
+
+function clickTab(root, label) {
+  const buttons = []
+  collect(root.output, (node) => {
+    if (node.type === 'button' && node.props && node.props.role === 'tab') buttons.push(node)
+  })
+  const target = buttons.find((button) => includesText(button, label))
+  assert.ok(target, `a tab labelled ${label} exists`)
+  target.props.onClick()
+}
+
+function collect(node, visit) {
+  if (node === null || node === undefined) return []
+  if (Array.isArray(node)) return node.flatMap((child) => collect(child, visit))
+  const here = visit(node) ?? []
+  return [...here, ...(node.children ? node.children.flatMap((child) => collect(child, visit)) : [])]
+}
+
+function includesText(node, text) {
+  const out = []
+  collect(node, (n) => { if (typeof n === 'string') out.push(n) })
+  return out.join(' ').includes(text)
+}
+
+function printed(runtime) { return runtime.text(runtime.output).join(' ') }
+
+test('polling: only the mounted tab asks the host, and unmounting stops it', async () => {
+  const counts = {}
+  const { runtime, root, flush } = await loadPanel(counts)
+  await settle()
+  runtime.assertClean('the log page')
+
+  // The panel-level status poll and the log page's own quota poll run; the
+  // two other tabs are not mounted, so they have said nothing.
+  assert.ok(counts['remote.ogrefresh.status'] >= 1, 'the panel status poll runs')
+  assert.ok(counts['remote.ogrefresh.usage'] >= 1, 'the log page reads the balance')
+  assert.equal(counts['remote.nvprobe.status'], undefined, 'the nvidia page is not mounted')
+  assert.equal(counts['remote.ogrefresh.ledger'], undefined, 'the usage page is not mounted')
+
+  // Mounting the probe page starts its own poller. (Its tick also reads the
+  // ledger for the rate column, so the ledger count is not the usage page's
+  // alone from here on — that is exactly why the sweep above is scoped.)
+  clickTab(root, 'NVIDIA')
+  await settle()
+  runtime.assertClean('the nvidia page')
+  const afterMount = counts['remote.nvprobe.status']
+  assert.ok(afterMount >= 1, 'the probe page polls once on mount')
+  flush(); await settle()
+  assert.equal(counts['remote.nvprobe.status'], afterMount + 1, 'the mounted page keeps polling')
+
+  // Switching away unmounts it: the cleanup cancels the timer, so stepping
+  // the clock produces no further calls — this is the whole guarantee.
+  clickTab(root, '日志')
+  await settle()
+  runtime.assertClean('back on the log page')
+  const afterUnmount = counts['remote.nvprobe.status']
+  flush(); await settle()
+  flush(); await settle()
+  assert.equal(counts['remote.nvprobe.status'], afterUnmount, 'an unmounted tab polls nothing')
+
+  // The usage page, on its own: on the log tab nothing reads the ledger, so
+  // every one of those calls is its own.
+  clickTab(root, '用量')
+  await settle()
+  runtime.assertClean('the usage page')
+  const ledgerMounts = counts['remote.ogrefresh.ledger']
+  assert.ok(ledgerMounts >= 1, 'the usage page polls the ledger on mount')
+  flush(); await settle()
+  assert.equal(counts['remote.ogrefresh.ledger'], ledgerMounts + 1, 'the usage page keeps polling')
+  clickTab(root, '日志')
+  await settle()
+  const ledgerUnmounted = counts['remote.ogrefresh.ledger']
+  flush(); await settle()
+  flush(); await settle()
+  assert.equal(counts['remote.ogrefresh.ledger'], ledgerUnmounted, 'the usage page stops when it unmounts')
+})
+
+test('polling: a host that stops answering is backed off, then stopped with a retry', async () => {
+  const counts = {}
+  const { runtime, root, flush, delays } = await loadPanel(counts, (remotes) => {
+    remotes['remote.ogrefresh'].status = async () => {
+      throw new Error('status: transport failure for /api/ogrefresh/status: HTTP 502')
+    }
+  })
+  await settle()
+  runtime.assertClean('the panel with a dead host')
+  assert.equal(counts['remote.ogrefresh.status'], 1, 'the first poll happens')
+
+  // Four backed-off retries, then the poll stops: the fifth failure is the
+  // one that gives up instead of doubling again.
+  for (let round = 0; round < 4; round += 1) { flush(); await settle() }
+  assert.equal(counts['remote.ogrefresh.status'], 5, 'four retries, then no more polls')
+  assert.deepEqual(delays().filter((ms) => ms < 60_000), [3000, 6000, 12_000, 24_000],
+    'each consecutive failure doubles the wait, capped')
+  flush(); await settle()
+  flush(); await settle()
+  assert.equal(counts['remote.ogrefresh.status'], 5, 'the poll is stopped, not merely slowed')
+
+  // The panel says what is wrong and offers the way back in; "idle" is what
+  // a dead host used to look like.
+  const text = printed(runtime)
+  assert.ok(/宿主服务不可用/.test(text), 'the panel names the outage')
+  assert.ok(/待命/.test(text) === false, 'it no longer reads as an idle panel')
+  const retry = collect(root.output, (node) => {
+    if (node.type === 'button' && includesText(node, '重试')) return [node]
+    return []
+  })[0]
+  assert.ok(retry, 'a retry button is offered')
+  retry.props.onClick()
+  await settle()
+  assert.ok(counts['remote.ogrefresh.status'] > 5, 'the retry re-arms the poll')
+})
+
+test('polling: a failed quota read is reported, not shown as "no data"', async () => {
+  const counts = {}
+  const { runtime } = await loadPanel(counts, (remotes) => {
+    remotes['remote.ogrefresh'].usage = async () => {
+      throw new Error('usage: transport failure for /api/ogrefresh/usage: HTTP 502')
+    }
+  })
+  await settle()
+  const text = printed(runtime)
+  assert.ok(text.includes('HTTP 502'), 'the failed read says so')
+  assert.ok(/暂无数据/.test(text), 'the windows themselves still read as empty')
+  // The two states are distinguishable: the error is not laundered into the
+  // empty state, which is what "keep the last good snapshot" silently did.
+  const rows = collect(runtime.output, (node) => {
+    if (node.props && node.props.className === 'ogr-hint' && node.props.title) return [node]
+    return []
+  })
+  assert.ok(rows.length >= 1 && String(rows[0].props.title).includes('HTTP 502'),
+    'the error is carried beside the numbers')
+
+  // And a healthy read clears it again.
+  const healthy = await loadPanel({})
+  await settle()
+  assert.ok(!/HTTP 502/.test(printed(healthy.runtime)), 'a good read leaves no error behind')
+})
+
+test('usage page: an unreadable ledger is an error, even with a snapshot in hand', async () => {
+  const { runtime, root, flush } = await loadPanel({}, (remotes) => {
+    let call = 0
+    remotes['remote.ogrefresh'].ledger = async () => {
+      call += 1
+      if (call === 1) {
+        // A host that answers once, with an empty ledger.
+        return {
+          version: 1, hasData: false, day: '2026-12-05',
+          grand: { input: 0, output: 0, reasoning: 0, cacheRead: 0, calls: 0, failed: 0 },
+          today: { providers: {}, models: [] }, providers: [], days: [], hours: [], models: [],
+          last: null, writable: true,
+        }
+      }
+      throw new Error('ledger: transport failure for /api/ogrefresh/ledger: HTTP 404')
+    }
+  })
+  clickTab(root, '用量')
+  await settle()
+  runtime.assertClean('the usage page')
+  assert.ok(/还没有记录/.test(printed(runtime)), 'the first read is genuinely empty')
+
+  // The next read fails while that snapshot is still in hand. This is the
+  // case that used to print "you have no records": the empty-state branch
+  // ran first, and an outage read as a quiet zero.
+  flush(); await settle()
+  runtime.assertClean('the usage page after a failed read')
+  const failed = printed(runtime)
+  assert.ok(/完全退出并重启 DSH/.test(failed), 'the outage is named, with the fix')
+  assert.ok(!/还没有记录/.test(failed), 'an outage is not laundered into "no records"')
+  assert.ok(!/HTTP 404/.test(failed), 'the raw status line is not printed')
+})
+
+test('usage page: a malformed ledger blanks the chart instead of throwing', async () => {
+  const { runtime, root } = await loadPanel({}, (remotes) => {
+    remotes['remote.ogrefresh'].ledger = async () => ({
+      version: 1, hasData: true, day: '2026-12-05',
+      grand: { input: 12_400, output: 38_900, reasoning: 5_100, cacheRead: 2_000, calls: 128, failed: 3 },
+      today: { providers: { nvidia: { input: 300, output: 700, calls: 6, failed: 1 } }, models: [] },
+      providers: [{ id: 'nvidia', calls: 32, input: 3_400, output: 8_900, reasoning: 1_100, failed: 2, tps: 52, avgTtft: 790 }],
+      // `days` and `hours` are the fields the page reads without checking;
+      // a payload from another version of the host may carry neither.
+      days: 'yesterday', hours: 24,
+      models: [], last: null, writable: true,
+    })
+  })
+  clickTab(root, '用量')
+  await settle()
+  runtime.assertClean('the usage page with a malformed ledger')
+  const bars = collect(root.output, (node) => {
+    if (node.type === 'div' && node.props && node.props.className === 'ogr-chartCol') return [node]
+    return []
+  })
+  assert.equal(bars.length, 14, 'the day chart still draws its padded 14 bars')
+  const text = printed(runtime)
+  assert.ok(text.includes('按路由'), 'the page still renders its sections')
+  assert.doesNotMatch(text, /NaN|undefined|\[object/, 'no placeholder leaks into the text')
+})
+
+test('refresh page: a schedule that will not save rolls the optimistic value back', async () => {
+  const { runtime, root } = await loadPanel({}, (remotes) => {
+    remotes['remote.ogrefresh'].setSchedule = async () => {
+      throw new Error('setSchedule: transport failure for /api/ogrefresh/setSchedule: HTTP 500')
+    }
+  })
+  clickTab(root, '刷新')
+  await settle()
+  runtime.assertClean('the refresh page')
+  const auto = () => collect(root.output, (node) => {
+    if (node.type === 'button' && node.props && node.props['aria-label'] === '自动刷新') return [node]
+    return []
+  })[0]
+  assert.ok(auto(), 'the auto-refresh switch is on the page')
+  const before = auto().props['aria-checked']
+  auto().props.onClick()
+  await settle()
+  assert.equal(auto().props['aria-checked'], before, 'the failed save is rolled back')
+  const text = printed(runtime)
+  assert.ok(text.includes('HTTP 500'), 'the failure is reported')
 })
