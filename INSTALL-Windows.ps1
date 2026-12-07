@@ -214,6 +214,28 @@ Write-Host '已更新 profile 的 package.json'
 # 4) 安装依赖
 Invoke-PnpmInstall
 
+# 5) pnpm 认为 file: 依赖"没变"时会跳过整个 resolution step，node_modules 里的
+#    副本就停留在旧版——而 DSH 加载的恰恰是那份。所以这里必须把 .profile-src
+#    的最新内容强制同步过去，并逐文件哈希校验；差一个文件就报错退出。
+$nmDst = Join-Path $ProfileDir 'node_modules\opencodego-buddy'
+if (Test-Path -LiteralPath $nmDst) { Remove-Item -LiteralPath $nmDst -Recurse -Force }
+New-Item -ItemType Directory -Path $nmDst -Force | Out-Null
+foreach ($item in (Get-ChildItem -LiteralPath $dst -Recurse -File)) {
+  $rel = $item.FullName.Substring($dst.Length + 1)
+  $target = Join-Path $nmDst $rel
+  New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+  Copy-Item -LiteralPath $item.FullName -Destination $target -Force
+}
+$mismatch = 0
+foreach ($item in (Get-ChildItem -LiteralPath $nmDst -Recurse -File)) {
+  $rel = $item.FullName.Substring($nmDst.Length + 1)
+  $ref = Join-Path $dst $rel
+  if ((Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash -ne
+      (Get-FileHash -LiteralPath $ref -Algorithm SHA256).Hash) { $mismatch += 1 }
+}
+if ($mismatch -gt 0) { throw "node_modules 同步后仍有 $mismatch 个文件与 .profile-src 不一致" }
+Write-Host "已同步 node_modules 副本（逐文件哈希校验通过）"
+
 Write-Host ''
 Write-Host '安装完成。请打开 DSH，进入 设置 -> 模型目录刷新 验证面板是否出现。'
 Write-Host '若设置里没出现，完全退出并重启 DSH 一次（首次加载新 bundle 可能需要）。'
