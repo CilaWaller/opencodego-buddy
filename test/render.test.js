@@ -296,7 +296,9 @@ test('render: all four pages mount and render content without throwing', async (
     // The log page carries its own count/clear row, then the balance below.
     ['日志', ['条记录', '清除', '订阅余额', '滚动', '42']],
     ['NVIDIA', ['一键探活', '测速', '不可用']],
-    ['刷新', ['自动刷新', '侧栏入口', '下次：']],
+    // The next-fire moved from a trailing hint to a first-class row: its
+    // label is the title now, and the schedule hint fills it when disabled.
+    ['刷新', ['自动刷新', '侧栏入口', '下次自动刷新']],
     ['用量', ['按路由', '按模型', 'OpenCode Go', 'NVIDIA', '52', '近 14 天', '时', '天', '周']],
   ]
   const seen = {}

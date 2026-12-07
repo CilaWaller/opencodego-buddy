@@ -8,8 +8,13 @@ const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 // ── tab structure ────────────────────────────────────────────────────────
 
 test('pages: four tabs, in the order of use', () => {
-  const ids = [...client.matchAll(/\{ id: '(\w+)', label: T\.(\w+) \}/g)].map((m) => m[1])
+  // The NVIDIA tab carries a badge (the usable-model count), so its entry is
+  // longer than the others; the matcher accepts an optional badge field.
+  const ids = [...client.matchAll(/\{ id: '(\w+)', label: T\.(\w+)(?:, badge: \w+)? \}/g)].map((m) => m[1])
   assert.deepEqual(ids, ['log', 'nvidia', 'refresh', 'usage'])
+  // And the badge must be on exactly the NVIDIA tab, not on all of them.
+  assert.match(client, /\{ id: 'nvidia', label: T\.tabNvidia, badge: nvOkCount \}/)
+  assert.doesNotMatch(client, /\{ id: 'log', label: T\.tabLog, badge:/)
 })
 
 test('pages: the log page opens first', () => {
@@ -161,7 +166,7 @@ test('polling: the dead `active` switch is gone from the two tab pages', () => {
   assert.doesNotMatch(client, /function UsagePage\(\{ active \}\)/)
   assert.doesNotMatch(client, /if \(!active\) return/)
   assert.doesNotMatch(client, /\}, \[active\]\)/)
-  assert.match(client, /onNvidia \? h\(NvTab, \{ actRef: nvAct, onBusy: setNvBusy \}\) : null/)
+  assert.match(client, /onNvidia \? h\(NvTab, \{ actRef: nvAct, onBusy: onNvReport \}\) : null/)
   assert.match(client, /onUsage \? h\(UsagePage\) : null/)
 })
 
@@ -211,6 +216,29 @@ test('pages: the schedule page carries no route buttons', () => {
   assert.doesNotMatch(client, /tab === 'log' \|\| tab === 'refresh'/)
   // The status line still follows the tab, which is what the header says.
   assert.match(client, /const onNvidia = tab === 'nvidia'/)
+})
+
+test('pages: 1.13.0 — the six presentation changes are real', () => {
+  // 1) Refresh progress lives in the card header, beside the status text, so
+  //    a running refresh is visible from any tab — not buried two pages deep.
+  const panel = client.slice(client.indexOf('function Panel('))
+  assert.match(panel, /ogr-headProgress/, 'the header carries the progress bar')
+  assert.match(panel, /progressPct !== null && !onNvidia && !onUsage/, 'hidden on the pages that show their own progress')
+  // 2) The NVIDIA button becomes the live count while probing.
+  assert.match(panel, /nvBusy && nvProgress\s*\?\s*T\.progressOf\(/, 'the button text shows done/total')
+  // 3) The NVIDIA tab badge: the usable-model count rides the tab itself.
+  assert.match(client, /className: 'ogr-tabBadge'/)
+  assert.match(client, /item\.badge !== undefined && item\.badge !== null && item\.badge !== ''/)
+  // 4) Log lines age relatively; the wall clock stays in the hover title.
+  assert.match(client, /fmtAgo\(line\.at\)/)
+  assert.doesNotMatch(client, /fmtLogTime/, 'the old absolute log stamp is gone')
+  assert.match(client, /title: fmtTime\(line\.at\)/, 'the full stamp survives in the hover')
+  // 5) "When does it fire next" is a first-class schedule row, not a footnote.
+  assert.match(client, /T\.nextFireTitle/)
+  assert.doesNotMatch(client, /ogr-next/, 'the trailing hint row is gone')
+  // 6) The usage page answers "which model carried today" in one line.
+  assert.match(client, /ogr-quick/)
+  assert.match(client, /T\.fastModel\(today\.model, today\.tps\)/)
 })
 
 // ── render smoke tests over a minimal React runtime ───────────────────────

@@ -1,4 +1,4 @@
-# opencodego-buddy 安装说明（换电脑用）v1.10.2
+# opencodego-buddy 安装说明（换电脑用）v1.13.0
 
 让你的 **opencode-go / nvidia 可用模型列表保持最新**：按订阅模型逐个探活，把真正能对话的写回 `llm-pi-ai` 路由，并按计划自动刷新；同一张设置卡里还有会话头注入与本地用量账本。
 

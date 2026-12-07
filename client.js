@@ -80,6 +80,13 @@ window.__ModuleLoader__.load({
       logEmptyTitle: '等待第一次刷新',
       sessionEmpty: '尚未产生会话请求',
       logCount: (n) => `${n} 条记录`,
+      agoSeconds: (n) => `${n} 秒前`,
+      agoMinutes: (n) => `${n} 分钟前`,
+      agoHours: (n) => `${n} 小时前`,
+      agoDays: (n) => `${n} 天前`,
+      progressOf: (done, total) => `${done}/${total}`,
+      fastModel: (name, tps) => `最快 ${name} · ${tps} tok/s`,
+      nextFireTitle: '下次自动刷新',
       refreshNow: '立即刷新',
       refreshing: '刷新中…',
       refreshHint: '强制重新探活全部模型',
@@ -95,7 +102,6 @@ window.__ModuleLoader__.load({
       weekdays: '星期（1=一 … 7=日）',
       refreshTime: '刷新时间',
       intervalMin: '间隔（分钟）',
-      next: (v) => `下次：${v}`,
       soon: '即将触发',
       tomorrow: (t) => `明天 ${t}`,
       weekday: (label, t) => `周${label} ${t}`,
@@ -221,6 +227,13 @@ window.__ModuleLoader__.load({
       logEmptyTitle: 'Ready for the first refresh',
       sessionEmpty: 'No session requests yet',
       logCount: (n) => `${n} entr${n === 1 ? 'y' : 'ies'}`,
+      agoSeconds: (n) => `${n}s ago`,
+      agoMinutes: (n) => `${n}m ago`,
+      agoHours: (n) => `${n}h ago`,
+      agoDays: (n) => `${n}d ago`,
+      progressOf: (done, total) => `${done}/${total}`,
+      fastModel: (name, tps) => `fastest ${name} · ${tps} tok/s`,
+      nextFireTitle: 'Next auto refresh',
       refreshNow: 'Refresh now',
       refreshing: 'Refreshing…',
       refreshHint: 'Force-probe every model',
@@ -236,7 +249,6 @@ window.__ModuleLoader__.load({
       weekdays: 'Weekdays (1=Mon … 7=Sun)',
       refreshTime: 'Time',
       intervalMin: 'Interval (minutes)',
-      next: (v) => `Next: ${v}`,
       soon: 'about to run',
       tomorrow: (t) => `tomorrow ${t}`,
       weekday: (label, t) => `${label} ${t}`,
@@ -483,13 +495,22 @@ window.__ModuleLoader__.load({
       })
     }
 
-    const fmtLogTime = (iso) => {
+    /**
+     * Relative age of a log line: scanning a rolling log asks "how recent is
+     * this", which a wall-clock stamp answers only after mental arithmetic.
+     * The full stamp stays in the hover title, so nothing is lost.
+     */
+    const fmtAgo = (iso) => {
       if (!iso) return ''
-      const d = new Date(iso)
-      if (Number.isNaN(d.getTime())) return String(iso)
-      return d.toLocaleTimeString(T.locale, {
-        hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-      })
+      const t = new Date(iso).getTime()
+      if (!Number.isFinite(t)) return String(iso)
+      const seconds = Math.max(0, Math.round((Date.now() - t) / 1000))
+      if (seconds < 60) return T.agoSeconds(seconds)
+      const minutes = Math.round(seconds / 60)
+      if (minutes < 60) return T.agoMinutes(minutes)
+      const hours = Math.round(minutes / 60)
+      if (hours < 24) return T.agoHours(hours)
+      return T.agoDays(Math.round(hours / 24))
     }
 
     const quotaTone = (pct) => !Number.isFinite(pct) ? 'none' : pct < 20 ? 'bad' : pct < 50 ? 'warn' : 'ok'
@@ -577,11 +598,20 @@ window.__ModuleLoader__.load({
 .ogr-tab{flex:1;min-width:0;appearance:none;font-family:inherit;cursor:pointer;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-secondary);padding:7px 8px;font-size:13px;font-weight:500;line-height:18px;white-space:nowrap}
 .ogr-tab:hover{color:var(--dsw-alias-label-primary)}
 .ogr-tab[data-active='1']{background:var(--dsw-alias-bg-canvas);color:var(--dsw-alias-label-primary);box-shadow:0 1px 2px var(--dsw-alias-border-l2);font-weight:600}
+/* One-line answer per tab: the NVIDIA badge shows the usable-model count. */
+.ogr-tabBadge{margin-left:6px;padding:1px 6px;border-radius:999px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-secondary);font-size:11px;font-weight:600;line-height:16px;font-variant-numeric:tabular-nums}
+.ogr-tab[data-active='1'] .ogr-tabBadge{background:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary)}
 .ogr-tabPanel{padding-top:12px}
 .ogr-notice{min-height:18px;margin:0 0 8px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
 .ogr-nvStatus{margin:0;min-width:0;flex:1 1 180px}
 .ogr-notice[data-tone='error']{color:var(--og-bad)}
 .ogr-progress{height:3px;margin-top:6px;border-radius:999px;background:var(--dsw-alias-border-l2);overflow:hidden}
+/* Header progress: beside the status text, visible from any tab. */
+.ogr-headProgress{display:inline-flex;align-items:center;gap:8px;min-width:120px}
+.ogr-headProgress .ogr-progress{flex:1;min-width:60px;margin-top:0}
+.ogr-headProgressText{color:var(--dsw-alias-label-secondary);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+/* The usage page's one-line takeaway under the stat grid. */
+.ogr-quick{display:flex;align-items:center;gap:7px;margin-top:10px;padding:8px 10px;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-size:12px;line-height:18px}
 .ogr-progress-fill{height:100%;border-radius:999px;background:var(--dsw-alias-brand-primary,var(--og-accent));transition:width .2s}
 .ogr-entry{border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2);padding:12px;margin-top:10px}
 .ogr-row{align-items:center;gap:10px;padding:8px 0;display:flex;min-height:36px}
@@ -593,7 +623,7 @@ window.__ModuleLoader__.load({
 .ogr-days{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
 .ogr-day{width:30px;height:30px;border-radius:var(--dsw-radius-sm);border:.5px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer}
 .ogr-day[data-on='1']{background:color-mix(in srgb,var(--og-accent) 14%,var(--dsw-alias-bg-layer-1));color:var(--og-accent);border-color:color-mix(in srgb,var(--og-accent) 40%,var(--dsw-alias-border-l3))}
-.ogr-next{display:flex;align-items:center;gap:7px;padding:8px 10px;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
+.ogr-ts{color:var(--dsw-alias-label-tertiary);white-space:nowrap;font-variant-numeric:tabular-nums}
 .ogr-switch-group{display:inline-flex;align-items:center;gap:8px;margin-left:auto}
 .ogr-switch-copy{font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary);white-space:nowrap}
 .ogr-switch{position:relative;box-sizing:border-box;display:block;flex:none;width:38px;height:22px;border:0;border-radius:999px;background:var(--dsw-alias-border-l3);cursor:pointer;transition:background .18s ease}
@@ -1232,13 +1262,30 @@ window.__ModuleLoader__.load({
       // Publish the action to the card header (see Panel) on every render, so
       // the button up there always calls the current closure; and report the
       // busy edge only when it changes, so the header is not re-rendered into
-      // a loop.
-      useEffect(() => { if (actRef) actRef.current = { run: doProbe, busy: busyNow } })
+      // a loop. The report also carries the two numbers the header and the tab
+      // badge show while this page is unmounted: probe progress and the count
+      // of models the last run marked usable.
+      const lastReport = useRef(null)
       useEffect(() => {
+        if (actRef) actRef.current = { run: doProbe, busy: busyNow }
         if (!onBusy) return undefined
-        onBusy(busyNow)
-        return () => onBusy(false)
-      }, [busyNow])
+        const report = {
+          busy: busyNow,
+          done: busyNow && progress ? progress.done : null,
+          total: busyNow && progress ? progress.total : null,
+          ok: counts.ok,
+          totalModels: counts.total,
+        }
+        const before = lastReport.current
+        const changed = !before
+          || before.busy !== report.busy
+          || before.done !== report.done
+          || before.ok !== report.ok
+          || before.totalModels !== report.totalModels
+        lastReport.current = report
+        if (changed) onBusy(report)
+        return undefined
+      })
 
       const statusText = data.routeError
         ? data.routeError
@@ -1458,6 +1505,16 @@ window.__ModuleLoader__.load({
       )
 
       const models = (Array.isArray(data.models) ? data.models : []).slice(0, 60)
+      // The one-line takeaway for a reader who will not scan four stat cards:
+      // which model carried the traffic today, and how fast it went.
+      const today = providers.length > 0
+        ? models.reduce((best, row) => (
+          Number.isFinite(row.tps) && (!best || row.tps > best.tps) ? row : best
+        ), null)
+        : null
+      const quickLine = today
+        ? T.fastModel(today.model, today.tps)
+        : null
       const table = models.length === 0
         ? null
         : h('div', { className: 'ogr-uWrap' },
@@ -1493,6 +1550,10 @@ window.__ModuleLoader__.load({
           h('div', { className: 'ogr-routes' }, routeCards),
         ),
         h('div', { className: 'ogr-statGrid' }, statCards),
+        quickLine
+          ? h('div', { className: 'ogr-quick' },
+            h(Icon, { name: 'pulse', size: 12 }), quickLine)
+          : null,
         chart,
         table === null
           ? null
@@ -1720,11 +1781,20 @@ window.__ModuleLoader__.load({
       const [tab, setTab] = useState('log')
       // The NVIDIA page publishes its probe here so the button can live in the
       // card header (the slot the log page's refresh button occupies). The
-      // function crosses through a ref — it changes identity every render —
-      // while only the boolean crossing into state can trigger a re-render, so
-      // no loop is possible.
+      // report object crosses through a ref — its identity changes every
+      // render — while the fields copied into state change rarely, so the
+      // header re-renders only when a number the reader can see has moved.
       const nvAct = useRef(null)
       const [nvBusy, setNvBusy] = useState(false)
+      const [nvProgress, setNvProgress] = useState(null)
+      const [nvOkCount, setNvOkCount] = useState(null)
+      /** Fold the NVIDIA page's report into the header's render state. */
+      const onNvReport = (report) => {
+        if (!report || typeof report !== 'object') return
+        setNvBusy(report.busy === true)
+        setNvProgress(report.busy && report.total > 0 ? { done: report.done, total: report.total } : null)
+        setNvOkCount(Number.isFinite(report.ok) && report.totalModels > 0 ? report.ok : null)
+      }
 
       const logRef = useRef(null)
       const stickToBottomRef = useRef(true)
@@ -1943,10 +2013,11 @@ window.__ModuleLoader__.load({
 
       // CodeArts-style segmented tabs; one card, one active panel at a time. The
       // order is the order of use: what just happened, what is alive, how it is
-      // kept alive, what it all cost.
+      // kept alive, what it all cost. A badge carries each page's one-line
+      // answer onto the tab itself, so switching is not the only way to know.
       const tabItems = [
         { id: 'log', label: T.tabLog },
-        { id: 'nvidia', label: T.tabNvidia },
+        { id: 'nvidia', label: T.tabNvidia, badge: nvOkCount },
         { id: 'refresh', label: T.tabRefresh },
         { id: 'usage', label: T.tabUsage },
       ]
@@ -2022,9 +2093,14 @@ window.__ModuleLoader__.load({
             }),
           ),
         ),
-        h('div', { className: 'ogr-next' },
-          h(Icon, { name: 'clock', size: 13 }),
-          nextFireText ? T.next(nextFireText) : T.scheduleHint,
+        // "When does this fire next" is the schedule's headline result, not a
+        // footnote: it reads as a first-class row beside the controls, with the
+        // disabled case as its own line instead of a hint bolted on the end.
+        h('div', { className: 'ogr-row' },
+          h('span', { className: 'ogr-label' }, T.nextFireTitle),
+          h('span', { className: 'ogr-statusLine', 'data-tone': nextFireText ? 'ok' : 'idle' },
+            h('span', { className: 'ogr-statusDot' }),
+            nextFireText || T.scheduleHint),
         ),
       )
 
@@ -2048,7 +2124,7 @@ window.__ModuleLoader__.load({
             className: 'ogr-line',
             style: { color: LEVEL_COLOR[line.level] || LEVEL_COLOR.info },
           },
-            h('span', { className: 'ogr-ts', title: fmtTime(line.at) }, fmtLogTime(line.at)),
+            h('span', { className: 'ogr-ts', title: fmtTime(line.at) }, fmtAgo(line.at)),
             h('span', null, line.message),
           ))),
         result
@@ -2126,12 +2202,17 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'ogr-headActions' },
             // One action for the page, in the slot the log page's refresh
             // button occupies — the same row, the same place on the screen.
+            // While it runs the button text becomes the live count, so the
+            // progress is visible from any tab without opening this one.
             h('button', {
               className: 'ogr-btn ogr-btn-primary',
               disabled: nvBusy,
               title: T.nvProbeHint,
               onClick: () => { const act = nvAct.current; if (act && !act.busy) void act.run() },
-            }, h(Icon, { name: 'pulse', size: 14 }), nvBusy ? T.nvProbingShort : T.nvProbeNow))
+            }, h(Icon, { name: 'pulse', size: 14 }),
+              nvBusy && nvProgress
+                ? T.progressOf(nvProgress.done, nvProgress.total)
+                : nvBusy ? T.nvProbingShort : T.nvProbeNow))
           : showActions
             ? h('div', { className: 'ogr-headActions' },
               h('button', {
@@ -2162,6 +2243,18 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'ogr-statusDot' }),
                 pollError ? T.hostDown
                   : onNvidia ? T.tabNvidia : onUsage ? T.tabUsage : stateText),
+              // The refresh progress belongs beside the status text: a bar
+              // buried two pages deep is invisible from the other tabs, and
+              // "how far along is it" is the question a running refresh begs.
+              progressPct !== null && !onNvidia && !onUsage
+                ? h('span', { className: 'ogr-headProgress' },
+                  h('div', { className: 'ogr-progress' },
+                    h('div', { className: 'ogr-progress-fill', style: { width: `${progressPct}%` } })),
+                  h('span', { className: 'ogr-headProgressText' },
+                    progress && progress.phase === 'probing'
+                      ? T.progressOf(progress.done, progress.total)
+                      : T.writing))
+                : null,
             ),
             headActions,
           ),
@@ -2172,7 +2265,13 @@ window.__ModuleLoader__.load({
                 'data-active': tab === item.id ? '1' : '0',
                 'aria-selected': tab === item.id,
                 onClick: () => setTab(item.id),
-              }, item.label)),
+              }, item.label,
+                // The page's one-line answer, on the tab itself: the NVIDIA
+                // tab shows how many models the last run marked usable, so
+                // switching pages is not the only way to know the verdict.
+                item.badge !== undefined && item.badge !== null && item.badge !== ''
+                  ? h('span', { className: 'ogr-tabBadge' }, item.badge)
+                  : null)),
             ),
             h('div', { className: 'ogr-tabPanel', role: 'tabpanel' },
               // The three balance windows sit under the log they explain, and
@@ -2181,7 +2280,7 @@ window.__ModuleLoader__.load({
               tab === 'log' ? h('div', null, logPage, h(QuotaCards)) : null,
               // Mounted only while visible: a hidden tab must not poll, and the
               // host has no way to know which tab the user is on.
-              onNvidia ? h(NvTab, { actRef: nvAct, onBusy: setNvBusy }) : null,
+              onNvidia ? h(NvTab, { actRef: nvAct, onBusy: onNvReport }) : null,
               tab === 'refresh'
                 ? h('div', null, refreshPage, h(SidebarToggle), sessionPage)
                 : null,
