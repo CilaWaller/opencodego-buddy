@@ -157,7 +157,7 @@ if ($Uninstall) {
 $required = @(
   'package.json', 'index.js', 'client.js', 'typert.host.js', 'methods.js',
   'nvidia.js', 'nv-methods.js', 'usage-ledger.js', 'hybrid.js', 'hybrid-methods.js',
-  'cordis.patch.yml', 'icon.svg', 'LICENSE'
+  'cordis.patch.yml', 'icon.svg', 'INSTALL-Windows.ps1', 'INSTALL.md', 'LICENSE'
 )
 foreach ($name in $required) {
   if (-not (Test-Path -LiteralPath (Join-Path $src $name))) {
@@ -173,14 +173,6 @@ foreach ($pattern in $manifest.files) {
     throw "package.json 的 files 声明了 $pattern，但安装包里没有它。"
   }
 }
-# 拷贝清单必须覆盖运行时导入集合（test/install-manifest.test.js 也守这件事）：
-# index.js 静态导入 usage-ledger.js，漏拷它会让整个 bundle 解析失败。
-foreach ($name in $required) {
-  if ($files -notcontains $name) {
-    throw "拷贝清单漏了运行时文件 $name（在完整性清单里但不会复制）。"
-  }
-}
-
 # 2) 只复制真正随插件运行的目录，把源码里的测试、备份、临时文件留在原处
 $districts = @('docs', 'locale')
 $files = @(
@@ -188,7 +180,14 @@ $files = @(
   'nvidia.js', 'nv-methods.js', 'usage-ledger.js', 'hybrid.js', 'hybrid-methods.js',
   'cordis.patch.yml', 'icon.svg', 'INSTALL-Windows.ps1', 'INSTALL.md', 'LICENSE'
 ) | Where-Object { Test-Path -LiteralPath (Join-Path $src $_) }
-
+# 拷贝清单必须覆盖运行时导入集合（test/install-manifest.test.js 也守这件事）：
+# index.js 静态导入 usage-ledger.js，漏拷它会让整个 bundle 解析失败。这条
+# 检查在 $files 赋值之后——放在它前面时 $files 还是 $null，任何条目都会误报。
+foreach ($name in $required) {
+  if ($files -notcontains $name) {
+    throw "拷贝清单漏了运行时文件 $name（在完整性清单里但不会复制）。"
+  }
+}
 New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
 if (Test-Path -LiteralPath $dst) {
   $old = "$dst.bak"
