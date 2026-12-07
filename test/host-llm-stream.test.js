@@ -16,7 +16,6 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { HYBRID_INNER } from '../hybrid.js'
 
 function fakeCtx(services) {
   const listeners = {}
@@ -82,53 +81,6 @@ async function drain(iterable) {
 }
 
 const delta = (before, after, key) => after.grand[key] - before.grand[key]
-
-// ── the hybrid route is counted once, not twice ───────────────────────────
-
-test('hook: a hybrid combo counts once, and its delegated call is not counted again', async () => {
-  const services = {}
-  const { stream, service, restore } = await bootStream(services)
-  try {
-    const before = service.ledger()
-
-    // The combo call itself: provider is `hybrid`, model is the profile name.
-    const combo = stream({ provider: 'hybrid', model: 'mine' }, () => (async function* () {
-      yield { type: 'usage', usage: { inputTokens: 5, outputTokens: 9 } }
-    })())
-    await drain(combo)
-    const afterCombo = service.ledger()
-    assert.equal(afterCombo.grand.calls - before.grand.calls, 1, 'the combo call is counted')
-    assert.equal(afterCombo.grand.input - before.grand.input, 5)
-    assert.ok(afterCombo.providers.some((p) => p.id === 'hybrid'), 'the row is keyed by the hybrid route')
-    assert.ok(afterCombo.models.some((m) => m.provider === 'hybrid' && m.model === 'mine'),
-      'and by the profile name, so the usage page can name the combo')
-
-    // The call the adapter delegates to its planner route carries the marker:
-    // the same tokens must not land under two rows, or the totals read double.
-    const delegated = stream({
-      provider: 'nvidia', model: 'plan-v1', [HYBRID_INNER]: true,
-    }, () => (async function* () {
-      yield { type: 'usage', usage: { inputTokens: 5, outputTokens: 9 } }
-    })())
-    await drain(delegated)
-    const afterDelegated = service.ledger()
-    assert.equal(afterDelegated.grand.calls - afterCombo.grand.calls, 0, 'the delegated call is not counted again')
-    assert.equal(afterDelegated.grand.input - afterCombo.grand.input, 0, 'nor are its tokens')
-    assert.ok(!afterDelegated.models.some((m) => m.provider === 'nvidia' && m.model === 'plan-v1'),
-      'the planner route keeps only its own direct traffic')
-
-    // An unmarked call on a real route still counts: the marker is precise,
-    // not a blanket "planner routes are free".
-    const direct = stream({ provider: 'nvidia', model: 'plan-v1' }, () => (async function* () {
-      yield { type: 'usage', usage: { inputTokens: 2, outputTokens: 3 } }
-    })())
-    await drain(direct)
-    const afterDirect = service.ledger()
-    assert.equal(afterDirect.grand.calls - afterDelegated.grand.calls, 1, 'a direct call on that route still counts')
-  } finally {
-    restore()
-  }
-})
 
 // ── the usage frame is recognized in every shape it arrives in (fix 4c) ────
 

@@ -229,28 +229,6 @@ function remoteStubs() {
       }),
       refresh: async () => ({ started: true }),
     },
-    'remote.hybpanel': {
-      status: async () => ({
-        profiles: [
-          {
-            name: 'research-spec', title: 'Research spec', description: 'Planner 定问题，executor 收证据',
-            mode: 'plan-execute-review', active: true,
-            planner: 'opencode-go/gpt-5', executor: 'nvidia/m-a @high',
-            reviewer: '(未设置)', hasReviewer: false, hasExecutor: true,
-          },
-        ],
-        active: 'research-spec',
-        injectPrompt: true,
-        exposeTool: true,
-        models: [{ provider: 'hybrid', id: 'research-spec', name: 'Research spec', description: '' }],
-        route: { provider: 'hybrid', modelPrefix: 'hybrid/' },
-      }),
-      routes: async () => ({ groups: [{ provider: 'opencode-go', models: [{ id: 'gpt-5' }] }] }),
-      save: async (p) => ({ ok: true, profile: p }),
-      remove: async () => ({ ok: true, active: 'research-spec' }),
-      setActive: async (name) => ({ ok: true, active: name }),
-      setFlags: async (a, b) => ({ ok: true, injectPrompt: a, exposeTool: b }),
-    },
   }
 }
 
@@ -278,7 +256,7 @@ async function loadClient() {
   return { api: factory, sandbox }
 }
 
-test('render: all five pages mount and render content without throwing', async () => {
+test('render: all four pages mount and render content without throwing', async () => {
   const runtime = createRuntime()
   const { api } = await loadClient()
   const remotes = remoteStubs()
@@ -318,8 +296,6 @@ test('render: all five pages mount and render content without throwing', async (
     // The log page carries its own count/clear row, then the balance below.
     ['日志', ['条记录', '清除', '订阅余额', '滚动', '42']],
     ['NVIDIA', ['一键探活', '测速', '不可用']],
-    // The hybrid page: combos, their routes, and the two flags below the list.
-    ['混合', ['+ 新建', '组合', '当前', 'planner', 'executor', 'reviewer', 'hybrid/research-spec', '规划-执行-复核', '注入协议到系统提示', '暴露 hybrid_profile 工具', '未设置']],
     ['刷新', ['自动刷新', '侧栏入口', '下次：']],
     ['用量', ['按路由', '按模型', 'OpenCode Go', 'NVIDIA', '52', '近 14 天', '时', '天', '周']],
   ]

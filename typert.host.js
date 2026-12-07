@@ -18,7 +18,6 @@
  */
 import { METHODS } from './methods.js'
 import { NV_METHODS } from './nv-methods.js'
-import { HYBRID_METHODS } from './hybrid-methods.js'
 
 const PACKAGE = 'opencodego-buddy'
 const TYPE_BASE = `${PACKAGE}/types`
@@ -53,11 +52,6 @@ const pass = () => ({ parse: (v) => v })
 
 const factories = {
   Schedule: () => ({ parse: parseSchedule }),
-  HybridProfile: () => ({ parse: (v) => v }),
-  HybridStatus: () => ({ parse: (v) => v }),
-  HybridRoutes: () => ({ parse: (v) => v }),
-  HybridSave: () => ({ parse: (v) => v }),
-  HybridResult: () => ({ parse: (v) => v }),
   number: () => ({ parse: parseNumber }),
   string: () => ({ parse: parseString }),
   boolean: () => ({ parse: parseBoolean }),
@@ -93,7 +87,6 @@ export const TYPERT = {
   invocations: [
     ...invocationsOf({ table: METHODS, namespace: 'ogrefresh', service: 'ogRefreshPanel' }),
     ...invocationsOf({ table: NV_METHODS, namespace: 'nvprobe', service: 'nvProbePanel' }),
-    ...invocationsOf({ table: HYBRID_METHODS, namespace: 'hybpanel', service: 'hybridPanel' }),
   ],
   model: { services: [], events: [], objects: [] },
 }

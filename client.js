@@ -1,25 +1,22 @@
 /**
  * Client half of the opencode-go refresh panel.
  *
- * Registers one Settings section (`settings.section`) with a five-tab card
+ * Registers one Settings section (`settings.section`) with a four-tab card
  * under Settings > Catalog refresh:
  *
  *   1. Log      — the rolling refresh log, last result, and the three
  *                 subscription windows underneath it;
  *   2. NVIDIA   — one-button probe, with the measured decode rate beside
  *                 the latency of each model;
- *   3. Hybrid   — the model combos: one planner for the conversation, one
- *                 executor for delegated subagents, an optional reviewer;
- *   4. Refresh  — the auto-refresh schedule, the sidebar entry switch, and a
+ *   3. Refresh  — the auto-refresh schedule, the sidebar entry switch, and a
  *                 compact session-header block;
- *   5. Usage    — local usage of every watched route: route cards, today's
- *                 numbers, a bar chart, and the per-model speed table.
+ *   4. Usage    — local usage of both routes: route cards, today's numbers,
+ *                 a bar chart, and the per-model speed table.
  *
- * All work lives in the host services `ctx.get('remote.ogrefresh')`,
- * `ctx.get('remote.nvprobe')` and `ctx.get('remote.hybpanel')`; this module
- * only renders and drives them. The card header carries one primary action
- * per tab — refresh/cancel on the log page, the probe on the NVIDIA page,
- * the new-combo toggle on the hybrid page, nothing on the others — because an
+ * All work lives in the host services `ctx.get('remote.ogrefresh')` and
+ * `ctx.get('remote.nvprobe')`; this module only renders and drives them.
+ * The card header carries one primary action per tab — refresh/cancel on the
+ * log page, the probe on the NVIDIA page, nothing on the others — because an
  * action belongs to the route it acts on and a schedule starts nothing.
  * Polling is 300ms while a refresh runs and 3s when idle (6s once the
  * window is hidden — hidden only slows the panel-level status poll), and a
@@ -39,17 +36,9 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'og-refresh'
     const NS = 'ogrefresh'
     const NV_NS = 'nvprobe'
-    const HYB_NS = 'hybpanel'
     /** Route names the host ledger keys its rows by (see index.js). */
     const ROUTE_OG = 'opencode-go'
     const NV_ROUTE = 'nvidia'
-    const HYB_ROUTE = 'hybrid'
-    /**
-     * The string `routeLabel` in hybrid.js writes for a route with no
-     * provider/model. The summary carries labels, not fields, so the list
-     * reads it to tell a configured route from an absent one.
-     */
-    const HYB_UNSET_LABEL = '(未设置)'
     const LOG_MAX = 400
     // Matches the host-side 60s cache; polling faster only repeats same data.
     const QUOTA_POLL_MS = 60_000
@@ -173,55 +162,6 @@ window.__ModuleLoader__.load({
       nvEmpty: '还没有探活结果',
       nvColSpeed: '测速',
       nvSpeedTip: '历史实测解码速度（token/秒）的加权均值，来自这两个路由的真实对话；没有可用样本时显示 —。',
-      // ── hybrid tab ──────────────────────────────────────────────────────
-      tabHybrid: '混合',
-      hybSubtitle: '组合 planner（对话所用模型）、executor（subagent 委派路由）与可选的 reviewer，保存后成为可选模型 hybrid/<组合名>。',
-      hybNew: '+ 新建',
-      hybCollapse: '收起',
-      hybNewHint: '展开或收起新建组合表单',
-      hybUnavailable: '混合组合暂不可用：宿主没有应答混合面板（hybpanel）接口。通常是宿主与界面版本不一致——完全退出并重启 DSH 后恢复。',
-      hybEmpty: '还没有组合',
-      hybEmptyHint: '点右上角「+ 新建」创建第一个组合；一个组合就是一组可复用的模型路由。',
-      hybListTitle: '组合',
-      hybCount: (n) => `${n} 个组合`,
-      hybActive: '当前',
-      hybSetActive: '设为当前',
-      hybEdit: '修改',
-      hybDelete: '删除',
-      hybDeleteAsk: (name) => `确认删除 ${name}？`,
-      hybDeleteYes: '确认删除',
-      hybDeleteNo: '取消',
-      hybModePlan: '先规划后执行',
-      hybModePlanReview: '规划-执行-复核',
-      hybModePlanHint: '先规划后执行：planner 出计划，executor 逐步落实；规划-执行-复核：收尾前再由 reviewer 质疑一遍。',
-      hybPlanner: 'planner',
-      hybExecutor: 'executor',
-      hybReviewer: 'reviewer',
-      hybUnset: '未设置',
-      hybFieldName: '组合名',
-      hybFieldTitle: '标题',
-      hybFieldDesc: '描述',
-      hybFieldMode: '模式',
-      hybFieldPlanner: 'planner（对话实际使用的模型）',
-      hybFieldExecutor: 'executor（subagent 委派路由）',
-      hybFieldReviewer: 'reviewer（复核路由，可选）',
-      hybFieldProvider: 'provider',
-      hybFieldModel: 'model',
-      hybFieldEffort: 'reasoningEffort（可选）',
-      hybFieldInstructions: '附加说明',
-      hybSave: '保存',
-      hybSaving: '保存中…',
-      hybCancel: '取消',
-      hybNamePlaceholder: '例如 deep-research',
-      hybInstructionsPlaceholder: '写给 planner 的额外要求，可留空。',
-      hybFlagInject: '注入协议到系统提示',
-      hybFlagTool: '暴露 hybrid_profile 工具',
-      hybFlagInjectHint: '选中的组合会把它的一段规划协议写进系统提示，对话才知道该怎么分工。',
-      hybFlagToolHint: '允许在对话里列出、查看、切换组合；关掉后只能在设置页管理。',
-      hybRoutesLoading: '正在读取可选路由目录…',
-      hybRoutesEmpty: '宿主没有返回可选路由目录，provider 与 model 需要手动输入。',
-      hybRoutesError: (e) => `路由目录读取失败：${e}`,
-      hybChainHint: '输入宿主已配置的 provider 与 model；未设置的环节在调用时退回默认模型。',
       // ── usage page ──────────────────────────────────────────────────────
       tabUsage: '用量',
       usageSubtitle: '两个路由的真实对话用量与实测速度',
@@ -258,8 +198,6 @@ window.__ModuleLoader__.load({
       usageTipTps: '速度',
       usageRouteOg: 'OpenCode Go',
       usageRouteNv: 'NVIDIA',
-      usageRouteHybrid: '混合组合',
-      usageRouteHybridNote: '组合调用记在 hybrid/<组合名> 下；它转给 planner 的请求不重复计入。',
       quotaSectionTitle: '订阅余额',
     }
 
@@ -365,55 +303,6 @@ window.__ModuleLoader__.load({
       nvEmpty: 'No probe results yet',
       nvColSpeed: 'Speed',
       nvSpeedTip: 'Weighted historical decode rate (tok/s) from real conversation on either route; shown as — when no usable sample exists.',
-      // ── hybrid tab ──────────────────────────────────────────────────────
-      tabHybrid: 'Hybrid',
-      hybSubtitle: 'Combos pair a planner (the model the conversation talks to) with an executor (the subagent route) and an optional reviewer; each saved one becomes the model hybrid/<name>.',
-      hybNew: '+ New',
-      hybCollapse: 'Collapse',
-      hybNewHint: 'Open or close the new-combo form',
-      hybUnavailable: 'Hybrid combos are unavailable for now: the host did not answer the hybrid panel (hybpanel) interface. That usually means the host and the page are different versions — fully quit and restart DSH.',
-      hybEmpty: 'No combos yet',
-      hybEmptyHint: 'Use “+ New” in the header to create the first one; a combo is a reusable set of model routes.',
-      hybListTitle: 'Combos',
-      hybCount: (n) => `${n} combo${n === 1 ? '' : 's'}`,
-      hybActive: 'Active',
-      hybSetActive: 'Set active',
-      hybEdit: 'Edit',
-      hybDelete: 'Delete',
-      hybDeleteAsk: (name) => `Delete ${name}?`,
-      hybDeleteYes: 'Delete',
-      hybDeleteNo: 'Cancel',
-      hybModePlan: 'Plan, then execute',
-      hybModePlanReview: 'Plan, execute, review',
-      hybModePlanHint: 'Plan-then-execute: the planner lays out the steps, the executor carries them out. Plan-execute-review: a reviewer challenges the result before the final answer.',
-      hybPlanner: 'planner',
-      hybExecutor: 'executor',
-      hybReviewer: 'reviewer',
-      hybUnset: 'not set',
-      hybFieldName: 'Combo name',
-      hybFieldTitle: 'Title',
-      hybFieldDesc: 'Description',
-      hybFieldMode: 'Mode',
-      hybFieldPlanner: 'planner (the model the conversation uses)',
-      hybFieldExecutor: 'executor (the subagent route)',
-      hybFieldReviewer: 'reviewer (the review route, optional)',
-      hybFieldProvider: 'provider',
-      hybFieldModel: 'model',
-      hybFieldEffort: 'reasoningEffort (optional)',
-      hybFieldInstructions: 'Extra instructions',
-      hybSave: 'Save',
-      hybSaving: 'Saving…',
-      hybCancel: 'Cancel',
-      hybNamePlaceholder: 'e.g. deep-research',
-      hybInstructionsPlaceholder: 'Anything extra for the planner; may be left empty.',
-      hybFlagInject: 'Inject the protocol into the system prompt',
-      hybFlagTool: 'Expose the hybrid_profile tool',
-      hybFlagInjectHint: 'The active combo writes its planning protocol into the system prompt, so the conversation knows how to divide the work.',
-      hybFlagToolHint: 'Allows listing, reading and switching combos from a conversation; when off they are managed here only.',
-      hybRoutesLoading: 'Reading the route catalog…',
-      hybRoutesEmpty: 'The host returned no route catalog, so provider and model are typed by hand.',
-      hybRoutesError: (e) => `Could not read the route catalog: ${e}`,
-      hybChainHint: 'Type a provider and model the host already has configured; an unset step falls back to the default model.',
       // ── usage page ──────────────────────────────────────────────────────
       tabUsage: 'Usage',
       usageSubtitle: 'Real conversation usage and measured speed on both routes',
@@ -450,8 +339,6 @@ window.__ModuleLoader__.load({
       usageTipTps: 'Rate',
       usageRouteOg: 'OpenCode Go',
       usageRouteNv: 'NVIDIA',
-      usageRouteHybrid: 'Hybrid combos',
-      usageRouteHybridNote: 'Combo calls are counted under hybrid/<name>; the planner request it forwards is not counted again.',
       quotaSectionTitle: 'Subscription balance',
     }
 
@@ -501,32 +388,6 @@ window.__ModuleLoader__.load({
       },
     })
 
-    /**
-     * The hybrid panel's descriptors, in the same shape as `desc` but for its
-     * own namespace and service. They are positional on purpose (see
-     * hybrid-methods.js): the gateway maps parameters by index, so a wrapped
-     * object is rejected at the host boundary after passing every client
-     * check.
-     */
-    const hybDesc = (method, params = []) => ({
-      id: `opencodego-buddy#${HYB_NS}/${method}`,
-      service: 'hybridPanel',
-      namespace: HYB_NS,
-      method,
-      invocation: { kind: 'direct' },
-      parameters: params.map((name) => ({
-        name,
-        wire: name,
-        source: 'json',
-        codec: strictCodec(`opencodego-buddy/types#${method}.${name}`),
-      })),
-      result: {
-        mode: 'strict',
-        typeSymbol: `opencodego-buddy/types#${method}.result`,
-        create: () => ({ parse: (value) => value }),
-      },
-    })
-
     const REMOTE_CONTRIBUTION = {
       package: 'opencodego-buddy',
       descriptors: [
@@ -539,16 +400,6 @@ window.__ModuleLoader__.load({
         desc('usage'),
         desc('refreshUsage'),
         desc('ledger'),
-      ],
-      // The hybrid page's namespace travels with the same package: one
-      // contribution, one `$mount`, all three services installed atomically.
-      hybrid: [
-        hybDesc('status'),
-        hybDesc('routes'),
-        hybDesc('save', ['profile']),
-        hybDesc('remove', ['name']),
-        hybDesc('setActive', ['name']),
-        hybDesc('setFlags', ['injectPrompt', 'exposeTool']),
       ],
     }
 
@@ -589,7 +440,6 @@ window.__ModuleLoader__.load({
       package: 'opencodego-buddy',
       descriptors: [
         ...REMOTE_CONTRIBUTION.descriptors,
-        ...REMOTE_CONTRIBUTION.hybrid,
         nvDesc('refresh'),
         nvDesc('status'),
       ],
@@ -607,43 +457,12 @@ window.__ModuleLoader__.load({
       return api
     }
 
-    /**
-     * The hybrid panel's service.
-     *
-     * Kept beside `nvApi` rather than folded into it: the guard has to name
-     * its own namespace, and a page that confused the two would call the
-     * wrong host service and read back someone else's payload.
-     */
-    const hybApi = () => {
-      if (!hostCtx) throw new Error('混合面板：宿主上下文尚未就绪')
-      const api = hostCtx.get('remote.hybpanel')
-      if (!api || typeof api.status !== 'function') {
-        throw new Error('混合面板：宿主服务 remote.hybpanel 尚未挂载')
-      }
-      return api
-    }
-
     const unwrap = (result, what) => {
       if (result && result.ok === true) return result.value
       if (result && result.error) {
         const e = result.error
         throw new Error(`${what}: ${e.message ?? String(e)}`)
       }
-      return result
-    }
-
-    /**
-     * Read a hybrid panel result.
-     *
-     * The hybrid host (hybrid.js) answers its writes with the result itself —
-     * `{ok:true, …}` or `{ok:false, error}` — and NOT with the Remote envelope
-     * `unwrap` expects, so `unwrap` would read `{ok:true,…}` as a wrapper and
-     * hand back its `.value`, which does not exist: every successful save
-     * would silently look like an empty answer. Reads (`status`, `routes`)
-     * carry no `ok` at all and pass through unchanged.
-     */
-    const hybResult = (result, what) => {
-      if (result && result.ok === false) throw new Error(result.error || what)
       return result
     }
 
@@ -858,54 +677,6 @@ window.__ModuleLoader__.load({
 .ogr-nvRate{color:var(--dsw-alias-label-tertiary)}
 .ogr-nvTable tr[data-kind='ok'] .ogr-nvRate{color:var(--dsw-alias-label-primary)}
 .ogr-nvEmpty{padding:26px 8px;text-align:center;color:var(--dsw-alias-label-tertiary);font-size:12px}
-/* ── hybrid tab: combo rows, one inline form, two switches ──────────────────
-   A list first and a form after it, because reading what exists comes before
-   writing one more. The three route fields sit in one bordered block so the
-   eye groups them as "one combo's routes" rather than three loose inputs. */
-.ogr-hybActions{margin-left:auto;display:inline-flex;align-items:center;gap:8px;flex:none}
-.ogr-hybList{display:flex;flex-direction:column;gap:8px}
-.ogr-hybRow{border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2);padding:10px 12px;display:flex;flex-direction:column;gap:6px;min-width:0}
-.ogr-hybRow[data-active='1']{border-color:color-mix(in srgb,var(--og-accent) 45%,var(--dsw-alias-border-l2))}
-/* Deletion confirmation: the row itself turns into the question, so nothing
-   appears in the middle of the screen and nothing can be confirmed by reflex. */
-.ogr-hybRow[data-confirm='1']{border-color:color-mix(in srgb,var(--og-bad) 55%,var(--dsw-alias-border-l2));background:color-mix(in srgb,var(--og-bad) 6%,var(--dsw-alias-bg-layer-2))}
-.ogr-hybTop{align-items:center;gap:8px;display:flex;flex-wrap:wrap}
-.ogr-hybName{color:var(--dsw-alias-label-primary);font-size:13px;font-weight:600;line-height:18px}
-.ogr-hybId{color:var(--dsw-alias-label-tertiary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:16px;word-break:break-all}
-.ogr-hybMode{color:var(--dsw-alias-label-secondary);font-size:11px;line-height:16px;padding:1px 7px;border-radius:999px;background:var(--dsw-alias-bg-layer-3);border:.5px solid var(--dsw-alias-border-l2);white-space:nowrap}
-.ogr-hybActive{color:var(--og-accent);font-size:11px;line-height:16px;padding:1px 7px;border-radius:999px;border:.5px solid color-mix(in srgb,var(--og-accent) 40%,transparent);background:color-mix(in srgb,var(--og-accent) 12%,transparent);white-space:nowrap;font-weight:600}
-.ogr-hybRow .ogr-hybActions{margin-left:auto}
-.ogr-hybChain{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
-.ogr-hybChainRole{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}
-.ogr-hybChainVal{color:var(--dsw-alias-label-primary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:16px;word-break:break-all}
-.ogr-hybChain[data-unset='1'] .ogr-hybChainVal{color:var(--dsw-alias-label-tertiary);font-family:inherit}
-.ogr-hybArrow{color:var(--dsw-alias-label-tertiary);flex:none}
-.ogr-hybConfirm{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;line-height:18px;color:var(--og-bad)}
-.ogr-hybForm{border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);padding:12px;margin-top:10px;display:flex;flex-direction:column;gap:10px}
-.ogr-hybFormGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
-.ogr-hybField{display:flex;flex-direction:column;gap:4px;min-width:0}
-.ogr-hybFieldWide{grid-column:1/-1}
-.ogr-hybLabel{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
-.ogr-hybInput{box-sizing:border-box;width:100%;min-width:0;height:32px;padding:0 10px;border-radius:var(--dsw-radius-sm);border:.5px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;outline:none}
-.ogr-hybInput:focus{border-color:var(--dsw-alias-border-selected)}
-.ogr-hybText{box-sizing:border-box;width:100%;min-width:0;padding:6px 10px;border-radius:var(--dsw-radius-sm);border:.5px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;outline:none;resize:vertical}
-.ogr-hybText:focus{border-color:var(--dsw-alias-border-selected)}
-.ogr-hybRoutes{border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2);padding:10px 12px;display:flex;flex-direction:column;gap:8px}
-.ogr-hybRouteRow{display:flex;flex-direction:column;gap:4px;min-width:0}
-.ogr-hybRouteHead{align-items:baseline;gap:8px;display:flex}
-.ogr-hybRouteFields{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
-.ogr-hybModes{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
-.ogr-hybModeOpt{display:inline-flex;align-items:center;gap:6px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;cursor:pointer}
-.ogr-hybInput[type='radio']{width:auto;height:auto;margin:0;accent-color:var(--dsw-alias-brand-primary,var(--og-accent))}
-.ogr-hybSave{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.ogr-hybError{color:var(--og-bad);font-size:12px;line-height:18px;margin:0;white-space:pre-wrap;word-break:break-word}
-.ogr-hybHint{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px;margin:0}
-.ogr-hybFlags{display:flex;flex-direction:column;gap:8px}
-.ogr-hybFlag{align-items:center;gap:10px;display:flex;min-height:36px}
-.ogr-hybEmptyState{padding:26px 8px;text-align:center;color:var(--dsw-alias-label-tertiary);font-size:12px}
-/* A route the ledger knows but the panel does not: the card keeps its tone,
-   the id keeps its own name, and neither half of the page is the authority. */
-.ogr-route[data-route='hybrid']{border-color:color-mix(in srgb,var(--og-accent) 40%,var(--dsw-alias-border-l2))}
 /* ── usage page: route cards, stat grid, calendar heat, model table ───────
    The look is deliberately its own rather than a copy of the CodeArts page:
    route cards carry the "both routes" answer first, the calendar tints with
@@ -1546,516 +1317,6 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * The hybrid page: combos, one inline form, two flags.
-     *
-     * No visibility flag of its own, like the NVIDIA page before it: only the
-     * active tab is mounted, so mounting is the switch. And nothing here
-     * polls. A combo is written by this page and by nothing else — every
-     * mutation below re-reads the list on the way back — so a timer would
-     * spend requests re-reading what the reader just wrote. What the page
-     * cannot see changing (another DSH window, the hybrid_profile tool) shows
-     * up on the next real action, the way a settings page behaves everywhere
-     * else in the app.
-     */
-    function HybridPage({ formOpen, onFormToggle }) {
-      useLocaleTick()
-      /** Null until the first read; the host may not have the methods yet. */
-      const [data, setData] = useState(null)
-      /**
-       * The form's draft. `null` means closed, because the panel hands down
-       * `formOpen` and the header's button shares that state — so this only
-       * holds what the open form is pointed at: a blank draft for "+ 新建",
-       * or the row's values for 修改 (its `__original` names the row being
-       * edited, which is how the host tells a rename from a new combo).
-       */
-      const [draft, setDraft] = useState(null)
-      const [catalog, setCatalog] = useState({ state: 'idle', groups: [], error: '' })
-      const [formError, setFormError] = useState('')
-      const [error, setError] = useState('')
-      const [saving, setSaving] = useState(false)
-      /** The row whose delete is waiting for the second click. */
-      const [confirm, setConfirm] = useState('')
-      /**
-       * The two flags, kept apart from `data`.
-       *
-       * `data` is the host's snapshot and is never mutated optimistically: a
-       * read still in flight would land on top of an optimistic value and
-       * quietly undo it. The flags need to answer a click at once, so they
-       * have their own state, synced from each snapshot and rolled back on a
-       * refusal — the same contract the sidebar entry switch has.
-       */
-      const [flags, setFlags] = useState({ injectPrompt: true, exposeTool: true })
-      const routesAsked = useRef(false)
-
-      const read = async () => {
-        try {
-          const snapshot = unwrap(await hybApi().status(), 'status')
-          if (snapshot) {
-            setData(snapshot)
-            setError('')
-          }
-        } catch (e) {
-          // A host whose route table predates this namespace answers 404. The
-          // page says so plainly instead of showing an empty list that reads
-          // as "you have no combos" — the same lie the usage page refuses.
-          const api = hostCtx ? hostCtx.get('remote.hybpanel') : null
-          setData(api && typeof api.status === 'function' ? null : null)
-          setError(e && e.message ? e.message : T.hybUnavailable)
-        }
-      }
-
-      /**
-       * The route catalog is fetched once, the first time a form opens.
-       *
-       * It is llm.listModels host-side, so a reader who never opens the form
-       * never pays for it, and one who does pays for it once — not once per
-       * keystroke, and not once per tab switch.
-       */
-      const loadRoutes = async () => {
-        if (routesAsked.current) return
-        routesAsked.current = true
-        setCatalog((prev) => ({ ...prev, state: 'loading' }))
-        try {
-          const res = unwrap(await hybApi().routes(), 'routes')
-          setCatalog({
-            state: 'ready',
-            groups: Array.isArray(res.groups) ? res.groups : [],
-            error: res.error || '',
-          })
-        } catch (e) {
-          // Without a catalog the three route fields stay free text, which is
-          // what a first-time install of a new provider needs anyway.
-          setCatalog({
-            state: 'error', groups: [],
-            error: e && e.message ? e.message : T.hybRoutesEmpty,
-          })
-        }
-      }
-
-      // One read on entry, then only after a mutation. No timer: see the note
-      // on the function above.
-      useEffect(() => { void read() }, [])
-
-      // Each snapshot is the truth for the two flags; an optimistic flip is
-      // held in `flags` only until the next snapshot overwrites it.
-      useEffect(() => {
-        if (!data) return undefined
-        setFlags({
-          injectPrompt: data.injectPrompt !== false,
-          exposeTool: data.exposeTool !== false,
-        })
-      }, [data])
-
-      // The header's "+ 新建" opens the form without naming a row, so the page
-      // turns that into a blank draft here and pulls the catalog along. A
-      // row's 修改 names one and calls openForm, which lands on the same state.
-      useEffect(() => {
-        if (!formOpen || draft) return
-        setDraft({
-          name: '', title: '', description: '', mode: 'plan-then-execute',
-          planner: { provider: '', model: '', reasoningEffort: '' },
-          executor: { provider: '', model: '', reasoningEffort: '' },
-          reviewer: { provider: '', model: '', reasoningEffort: '' },
-          instructions: '',
-          __original: '',
-        })
-        setFormError('')
-        void loadRoutes()
-      }, [formOpen, draft])
-
-      const openForm = (profile) => {
-        if (!formOpen) onFormToggle(true)
-        setDraft(profile
-          ? {
-            name: profile.name,
-            title: profile.title || '',
-            description: profile.description || '',
-            mode: profile.mode === 'plan-execute-review' ? 'plan-execute-review' : 'plan-then-execute',
-            planner: { provider: '', model: '', reasoningEffort: '' },
-            executor: { provider: '', model: '', reasoningEffort: '' },
-            reviewer: { provider: '', model: '', reasoningEffort: '' },
-            instructions: '',
-            __original: profile.name,
-          }
-          : {
-            name: '', title: '', description: '', mode: 'plan-then-execute',
-            planner: { provider: '', model: '', reasoningEffort: '' },
-            executor: { provider: '', model: '', reasoningEffort: '' },
-            reviewer: { provider: '', model: '', reasoningEffort: '' },
-            instructions: '',
-            __original: '',
-          })
-        setFormError('')
-        setConfirm('')
-        void loadRoutes()
-      }
-
-      const closeForm = () => {
-        if (formOpen) onFormToggle(false)
-        setDraft(null)
-        setFormError('')
-      }
-
-      const patch = (key, value) => setDraft((prev) => ({ ...prev, [key]: value }))
-      const patchRoute = (kind, field, value) => setDraft((prev) => ({
-        ...prev,
-        [kind]: { ...(prev[kind] || {}), [field]: value },
-      }))
-
-      const doSave = async () => {
-        if (saving) return
-        setSaving(true)
-        setFormError('')
-        try {
-          const res = hybResult(await hybApi().save(draft), 'save')
-          // The host validates: a duplicate name, a missing planner and a
-          // review mode with no reviewer all come back here, thrown by
-          // hybResult. They are shown on the form, because that is where the
-          // reader can fix them.
-          setDraft(null)
-          if (formOpen) onFormToggle(false)
-          await read()
-        } catch (e) {
-          setFormError(e && e.message ? e.message : String(e))
-        } finally {
-          setSaving(false)
-        }
-      }
-
-      const doRemove = async (name) => {
-        if (saving) return
-        setSaving(true)
-        setError('')
-        try {
-          const res = hybResult(await hybApi().remove(name), 'remove')
-          setConfirm('')
-          await read()
-        } catch (e) {
-          setError(e && e.message ? e.message : String(e))
-        } finally {
-          setSaving(false)
-        }
-      }
-
-      const doSetActive = async (name) => {
-        if (saving) return
-        setSaving(true)
-        setError('')
-        try {
-          const res = hybResult(await hybApi().setActive(name), 'setActive')
-          await read()
-        } catch (e) {
-          setError(e && e.message ? e.message : String(e))
-        } finally {
-          setSaving(false)
-        }
-      }
-
-      // Optimistic, like the sidebar switch: the flag answers the click at
-      // once, and a host refusal rolls it back rather than leaving a control
-      // that says one thing while the host does another.
-      const doSetFlags = async (next) => {
-        if (saving) return
-        const previous = flags
-        setFlags(next)
-        setError('')
-        try {
-          // Both flags are positional, by the gateway's index mapping.
-          const res = hybResult(await hybApi().setFlags(next.injectPrompt, next.exposeTool), 'setFlags')
-          // The host echoes both values, so the switch agrees with what the
-          // host actually stored rather than with what was asked for.
-          setFlags({
-            injectPrompt: res.injectPrompt !== false,
-            exposeTool: res.exposeTool !== false,
-          })
-        } catch (e) {
-          setFlags(previous)
-          setError(e && e.message ? e.message : String(e))
-        } finally {
-          setSaving(false)
-        }
-      }
-
-      // A host that has not reloaded its manifest answers every method with a
-      // transport error. The page names that instead of printing an empty
-      // list, which would read as "you have no combos yet".
-      if (error && !data) {
-        return h('div', { className: 'ogr-nvEmpty', title: error }, T.hybUnavailable)
-      }
-
-      const status = data || { profiles: [], active: '', injectPrompt: true, exposeTool: true }
-      const profiles = Array.isArray(status.profiles) ? status.profiles : []
-      const activeName = status.active || ''
-      const prefix = status.route && status.route.modelPrefix ? status.route.modelPrefix : 'hybrid/'
-
-      const chainStep = (role, row, key) => h('span', {
-        key, className: 'ogr-hybChainVal', 'data-unset': row.set ? '0' : '1',
-      }, `${role} ${row.set ? row.text : T.hybUnset}`)
-
-      /**
-       * One route as {set,text} from the host's summary.
-       *
-       * `profileSummary` reports executor and reviewer with an explicit
-       * boolean, but planner with a label alone — the host requires it, so
-       * there is nothing to ask. That label is `routeLabel`'s unset sentinel
-       * when it is empty, so the check compares against that exact string
-       * rather than trusting "non-empty" to mean "configured".
-       */
-      const routeOf = (profile, kind) => {
-        const value = profile[kind] || ''
-        const set = kind === 'planner'
-          ? !!value && value !== HYB_UNSET_LABEL
-          : kind === 'executor'
-            ? profile.hasExecutor
-            : profile.hasReviewer
-        return { set, text: value }
-      }
-
-      const list = h('div', { className: 'ogr-hybList' },
-        profiles.length === 0
-          ? h('div', { className: 'ogr-hybEmptyState' },
-            h('div', null, T.hybEmpty),
-            h('div', { className: 'ogr-hybHint', style: { marginTop: '4px' } }, T.hybEmptyHint))
-          : profiles.map((p) => h('div', {
-            key: p.name, className: 'ogr-hybRow',
-            'data-active': p.name === activeName ? '1' : '0',
-            'data-confirm': confirm === p.name ? '1' : '0',
-          },
-            h('div', { className: 'ogr-hybTop' },
-              h('span', { className: 'ogr-hybName' }, p.title || p.name),
-              h('span', { className: 'ogr-hybId' }, `${prefix}${p.name}`),
-              p.name === activeName
-                ? h('span', { className: 'ogr-hybActive' }, T.hybActive)
-                : null,
-              h('span', { className: 'ogr-hybMode' }, p.mode === 'plan-execute-review' ? T.hybModePlanReview : T.hybModePlan),
-              h('span', { className: 'ogr-hybActions' },
-                h('button', {
-                  type: 'button', className: 'ogr-btn',
-                  disabled: saving || p.name === activeName,
-                  title: T.hybActive,
-                  onClick: () => void doSetActive(p.name),
-                }, T.hybSetActive),
-                h('button', {
-                  type: 'button', className: 'ogr-btn',
-                  disabled: saving, onClick: () => openForm(p),
-                }, T.hybEdit),
-                h('button', {
-                  type: 'button', className: 'ogr-btn',
-                  disabled: saving, onClick: () => setConfirm(confirm === p.name ? '' : p.name),
-                }, T.hybDelete),
-              ),
-            ),
-            // Three routes in one line: planner → executor → reviewer. An
-            // unset step keeps its place so a broken chain is visible as a
-            // gap rather than as a shorter chain.
-            h('div', { className: 'ogr-hybChain' },
-              chainStep(T.hybPlanner, routeOf(p, 'planner'), 'pl'),
-              h('span', { key: 'a1', className: 'ogr-hybArrow' }, '→'),
-              chainStep(T.hybExecutor, routeOf(p, 'executor'), 'exe'),
-              h('span', { key: 'a2', className: 'ogr-hybArrow' }, '→'),
-              chainStep(T.hybReviewer, routeOf(p, 'reviewer'), 'rev'),
-            ),
-            confirm === p.name
-              ? h('div', { className: 'ogr-hybConfirm' },
-                h('span', null, T.hybDeleteAsk(p.name)),
-                h('button', {
-                  type: 'button', className: 'ogr-btn ogr-btn-primary',
-                  disabled: saving, onClick: () => void doRemove(p.name),
-                }, T.hybDeleteYes),
-                h('button', {
-                  type: 'button', className: 'ogr-btn',
-                  onClick: () => setConfirm(''),
-                }, T.hybDeleteNo))
-              : null,
-            p.description && confirm !== p.name
-              ? h('div', { className: 'ogr-hybHint' }, p.description)
-              : null,
-          )),
-      )
-
-      const routes = catalog || { groups: [], error: '' }
-      // The list's own hint names the fallback: when the host hands back no
-      // catalog the three route fields stay free text, and the reader should
-      // know that is a choice rather than an omission.
-      /** The catalog grouped by provider, for the three route fields. */
-      const providers = Array.isArray(routes.groups)
-        ? routes.groups.filter((g) => g && g.provider).map((g) => ({
-          provider: g.provider,
-          models: Array.isArray(g.models) ? g.models : [],
-        }))
-        : []
-
-      const routeField = (kind, label) => {
-        const route = draft[kind] || {}
-        const picked = providers.filter((g) => g.provider === route.provider)
-        // The catalog decides the candidates; without one (or with the
-        // provider not yet picked) the field stays free text, which is what
-        // a first-time install of a new provider needs anyway.
-        const options = picked.length > 0
-          ? picked[0].models
-          : providers.flatMap((g) => g.models)
-        const ids = []
-        for (const m of options) {
-          const id = m && m.id ? String(m.id) : ''
-          if (id && !ids.includes(id)) ids.push(id)
-        }
-        return h('div', { key: kind, className: 'ogr-hybRouteRow' },
-          h('div', { className: 'ogr-hybRouteHead' },
-            h('span', { className: 'ogr-hybLabel' }, label),
-          ),
-          h('div', { className: 'ogr-hybRouteFields' },
-            h('input', {
-              className: 'ogr-hybInput', list: `hyb-${kind}-providers`,
-              'aria-label': `${label} · ${T.hybFieldProvider}`,
-              value: route.provider || '', placeholder: T.hybFieldProvider,
-              onChange: (e) => patchRoute(kind, 'provider', e.target.value),
-            }),
-            h('input', {
-              className: 'ogr-hybInput', list: `hyb-${kind}-models`,
-              'aria-label': `${label} · ${T.hybFieldModel}`,
-              value: route.model || '', placeholder: T.hybFieldModel,
-              onChange: (e) => patchRoute(kind, 'model', e.target.value),
-            }),
-            h('input', {
-              className: 'ogr-hybInput',
-              'aria-label': `${label} · ${T.hybFieldEffort}`,
-              value: route.reasoningEffort || '', placeholder: T.hybFieldEffort,
-              onChange: (e) => patchRoute(kind, 'reasoningEffort', e.target.value),
-            }),
-          ),
-          h('datalist', { id: `hyb-${kind}-providers` },
-            providers.map((g) => h('option', { key: g.provider, value: g.provider }))),
-          h('datalist', { id: `hyb-${kind}-models` },
-            ids.map((id) => h('option', { key: id, value: id }))),
-        )
-      }
-
-      // The form is drawn where the reader can see it, not behind a click on the
-      // header: the header button opens it, but editing a row below opens it too.
-      const form = formOpen && draft
-        ? h('div', { className: 'ogr-hybForm' },
-        h('div', { className: 'ogr-hybFormGrid' },
-          h('div', { className: 'ogr-hybField' },
-            h('span', { className: 'ogr-hybLabel' }, T.hybFieldName),
-            h('input', {
-              className: 'ogr-hybInput', value: draft.name,
-              'aria-label': T.hybFieldName, placeholder: T.hybNamePlaceholder,
-              onChange: (e) => patch('name', e.target.value),
-            }),
-          ),
-          h('div', { className: 'ogr-hybField' },
-            h('span', { className: 'ogr-hybLabel' }, T.hybFieldTitle),
-            h('input', {
-              className: 'ogr-hybInput', value: draft.title,
-              'aria-label': T.hybFieldTitle,
-              onChange: (e) => patch('title', e.target.value),
-            }),
-          ),
-          h('div', { className: 'ogr-hybField' },
-            h('span', { className: 'ogr-hybLabel' }, T.hybFieldDesc),
-            h('input', {
-              className: 'ogr-hybInput', value: draft.description,
-              'aria-label': T.hybFieldDesc,
-              onChange: (e) => patch('description', e.target.value),
-            }),
-          ),
-          h('div', { className: 'ogr-hybField' },
-            h('span', { className: 'ogr-hybLabel' }, T.hybFieldMode),
-            h('div', { className: 'ogr-hybModes' },
-              ['plan-then-execute', 'plan-execute-review'].map((mode) => h('label', {
-                key: mode, className: 'ogr-hybModeOpt',
-              },
-                h('input', {
-                  type: 'radio', name: 'hyb-mode', value: mode,
-                  checked: draft.mode === mode,
-                  onChange: () => patch('mode', mode),
-                }),
-                mode === 'plan-execute-review' ? T.hybModePlanReview : T.hybModePlan)),
-            ),
-          ),
-        ),
-        h('div', { className: 'ogr-hybRoutes' },
-          routeField('planner', T.hybFieldPlanner),
-          routeField('executor', T.hybFieldExecutor),
-          routeField('reviewer', T.hybFieldReviewer),
-          h('div', { className: 'ogr-hybHint' }, T.hybModePlanHint),
-        ),
-        routes.error ? h('p', { className: 'ogr-hybError' }, T.hybRoutesError(routes.error)) : null,
-        h('div', { className: 'ogr-hybField' },
-          h('span', { className: 'ogr-hybLabel' }, T.hybFieldInstructions),
-          h('textarea', {
-            className: 'ogr-hybText', rows: 4, value: draft.instructions,
-            placeholder: T.hybInstructionsPlaceholder,
-            onChange: (e) => patch('instructions', e.target.value),
-          }),
-        ),
-        // The host's verdict goes on the form, not into a toast that
-        // disappears: a rejected save is a sentence the reader must act on.
-        formError ? h('p', { className: 'ogr-hybError' }, formError) : null,
-        h('div', { className: 'ogr-hybSave' },
-          h('button', {
-            type: 'button', className: 'ogr-btn ogr-btn-primary',
-            disabled: saving, onClick: () => void doSave(),
-          }, saving ? T.hybSaving : T.hybSave),
-          h('button', {
-            type: 'button', className: 'ogr-btn', disabled: saving, onClick: closeForm,
-          }, T.hybCancel),
-        ),
-      )
-        : null
-
-      // The two flags are their own block below the list: they change how a
-      // combo behaves in a conversation, not what the combos are.
-      const flagsBlock = h('div', { className: 'ogr-hybRow', style: { marginTop: '10px' } },
-        h('div', { className: 'ogr-hybFlags' },
-          h('div', { className: 'ogr-hybFlag' },
-            h('span', { className: 'ogr-hybLabel' }, T.hybFlagInject),
-            h(SwitchControl, {
-              value: flags.injectPrompt,
-              onChange: () => void doSetFlags({
-                injectPrompt: !flags.injectPrompt,
-                exposeTool: flags.exposeTool,
-              }),
-              label: T.hybFlagInject, onText: T.autoOn, offText: T.autoOff,
-            }),
-          ),
-          h('p', { className: 'ogr-hybHint' }, T.hybFlagInjectHint),
-          h('div', { className: 'ogr-hybFlag' },
-            h('span', { className: 'ogr-hybLabel' }, T.hybFlagTool),
-            h(SwitchControl, {
-              value: flags.exposeTool,
-              onChange: () => void doSetFlags({
-                injectPrompt: flags.injectPrompt,
-                exposeTool: !flags.exposeTool,
-              }),
-              label: T.hybFlagTool, onText: T.autoOn, offText: T.autoOff,
-            }),
-          ),
-          h('p', { className: 'ogr-hybHint' }, T.hybFlagToolHint),
-          error ? h('p', { className: 'ogr-hybError', title: error }, error) : null,
-        ),
-      )
-
-      return h('div', null,
-        // The list carries its own heading and count: "how many combos do I
-        // have" is answered before any of them is read.
-        h('div', { className: 'ogr-sec' },
-          h('div', { className: 'ogr-secHead' },
-            h('span', { className: 'ogr-secLabel' }, T.hybListTitle),
-            h('span', { className: 'ogr-count' }, T.hybCount(profiles.length)),
-          ),
-          catalog && catalog.state === 'loading'
-            ? h('div', { className: 'ogr-hybEmptyState' }, T.hybRoutesLoading)
-            : null,
-          list,
-          h('p', { className: 'ogr-hybHint', style: { marginTop: '8px' } }, T.hybChainHint),
-        ),
-        form,
-        flagsBlock,
-      )
-    }
-
-    /**
      * The usage page.
      *
      * Two routes, one ledger: the host records every call that goes through
@@ -2119,38 +1380,25 @@ window.__ModuleLoader__.load({
       const hideTip = () => setTip(null)
 
       const grand = data.grand
-      // Route cards are derived from the ledger's own rows, so the page does
-      // not guess which routes exist: `hybrid` appears the moment a combo is
-      // used, and so does any future one. A route with no row yet still gets
-      // a card — "you have one but have not used it" reads differently from
-      // "the page does not know that route".
-      const ledgerRows = Array.isArray(data.providers) ? data.providers : []
-      const byProvider = (id) => ledgerRows.find((p) => p.id === id) || null
-      const routeIds = [...ROUTE_IDS]
-      for (const row of ledgerRows) {
-        if (row && row.id && !routeIds.includes(row.id)) routeIds.push(row.id)
-      }
+      const providers = Array.isArray(data.providers) ? data.providers : []
+      const byProvider = (id) => providers.find((p) => p.id === id) || null
 
-      // Route cards first: "which of my routes is doing the work" is the
+      // Route cards first: "which of my two routes is doing the work" is the
       // question this page exists to answer, so it is answered before the
       // numbers that need a second look.
-      const routeCards = routeIds.map((id) => {
+      const routeCards = [ROUTE_OG, NV_ROUTE].map((id) => {
         const row = byProvider(id)
         const tokens = row ? row.input + row.output : 0
         return h('div', {
-          key: id, className: 'ogr-route', 'data-route': id, 'data-empty': row ? '0' : '1',
+          key: id, className: 'ogr-route', 'data-empty': row ? '0' : '1',
         },
-          h('span', { className: 'ogr-routeName' }, routeName(id)),
+          h('span', { className: 'ogr-routeName' },
+            id === ROUTE_OG ? T.usageRouteOg : T.usageRouteNv),
           h('span', { className: 'ogr-routeVal' }, row ? fmtCount(row.calls) : T.usageNone),
           h('span', { className: 'ogr-routeSub' },
             row
               ? `${fmtK(tokens)} token${row.tps === null ? '' : ` · ${row.tps} ${T.usageColTps}`}`
               : T.usageEmpty),
-          // The hybrid route is the one whose numbers need explaining: without
-          // this line a reader sees the same tokens twice and cannot tell.
-          id === HYB_ROUTE
-            ? h('span', { className: 'ogr-hybHint', style: { marginTop: '2px' } }, T.usageRouteHybridNote)
-            : null,
         )
       })
 
@@ -2167,7 +1415,7 @@ window.__ModuleLoader__.load({
         // One rate for the machine, not one route's: the host hands over the
         // combined decode totals so this is weighted across both.
         { label: T.usageStatTps, value: rateLabel(grand.tps), sub: null },
-        { label: T.usageStatTtft, value: msLabel(worstTtft(ledgerRows)), sub: null },
+        { label: T.usageStatTtft, value: msLabel(worstTtft(providers)), sub: null },
       ].map((card) => h('div', { key: card.label, className: 'ogr-statCard' },
         h('span', { className: 'ogr-statLabel' }, card.label),
         h('span', { className: 'ogr-statValue' }, card.value),
@@ -2225,7 +1473,7 @@ window.__ModuleLoader__.load({
             )),
             h('tbody', null, models.map((row) => h('tr', { key: row.id },
               h('td', null, h('div', { className: 'ogr-uName', title: row.id }, row.model)),
-              h('td', null, routeName(row.provider)),
+              h('td', null, row.provider === ROUTE_OG ? T.usageRouteOg : T.usageRouteNv),
               h('td', { className: 'ogr-num' }, fmtCount(row.calls)),
               h('td', { className: 'ogr-num' }, fmtK(row.input + row.output)),
               h('td', { className: 'ogr-num' }, msLabel(row.avgTtft)),
@@ -2300,27 +1548,6 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * The routes this plugin's own ledger watches, in the order a card list
-     * reads. Kept beside the constants rather than rebuilt per render: the
-     * usage page, the chart tooltips and the per-model table all need the same
-     * three names in the same order.
-     */
-    const ROUTE_IDS = [ROUTE_OG, NV_ROUTE, HYB_ROUTE]
-
-    /**
-     * One route id in the reader's language.
-     *
-     * Module scope on purpose: `usageBars` (the chart's hover cards) reads it
-     * too, and a helper the tooltips and the cards must agree on cannot live
-     * inside one of them. An id this build does not know keeps its raw name,
-     * so a route added by a newer host is visible rather than blank.
-     */
-    const routeName = (id) => (id === ROUTE_OG ? T.usageRouteOg
-      : id === NV_ROUTE ? T.usageRouteNv
-        : id === HYB_ROUTE ? T.usageRouteHybrid
-          : id)
-
-    /**
      * The bars for one range, as { items, max, rangeLabel }.
      *
      * Height is relative to the busiest bar in the visible span, so a quiet
@@ -2332,7 +1559,7 @@ window.__ModuleLoader__.load({
         const rows = [[T.usageColTokens, fmtK(total)]]
         for (const id of Object.keys(providers || {})) {
           rows.push([
-            routeName(id),
+            id === ROUTE_OG ? T.usageRouteOg : T.usageRouteNv,
             `${fmtK(providers[id].input + providers[id].output)} · ${fmtCount(providers[id].calls)}`,
           ])
         }
@@ -2498,14 +1725,6 @@ window.__ModuleLoader__.load({
       // no loop is possible.
       const nvAct = useRef(null)
       const [nvBusy, setNvBusy] = useState(false)
-      /**
-       * Whether the hybrid page's new-combo form is open.
-       *
-       * Client state, not host state: opening a form spends no request and
-       * reaches no host, so it lives here and nowhere else — and it survives a
-       * tab switch the way an open form does in every other settings card.
-       */
-      const [hybForm, setHybForm] = useState(false)
 
       const logRef = useRef(null)
       const stickToBottomRef = useRef(true)
@@ -2723,12 +1942,11 @@ window.__ModuleLoader__.load({
       const session = status.session
 
       // CodeArts-style segmented tabs; one card, one active panel at a time. The
-      // order is the order of use: what just happened, what is alive, how its
-      // models are combined, how it is kept alive, what it all cost.
+      // order is the order of use: what just happened, what is alive, how it is
+      // kept alive, what it all cost.
       const tabItems = [
         { id: 'log', label: T.tabLog },
         { id: 'nvidia', label: T.tabNvidia },
-        { id: 'hybrid', label: T.tabHybrid },
         { id: 'refresh', label: T.tabRefresh },
         { id: 'usage', label: T.tabUsage },
       ]
@@ -2893,7 +2111,6 @@ window.__ModuleLoader__.load({
       // page there is nothing to start at all.
       const onNvidia = tab === 'nvidia'
       const onUsage = tab === 'usage'
-      const onHybrid = tab === 'hybrid'
       const showActions = tab === 'log'
 
       // While the status poll is blind, the header's job is the outage and
@@ -2915,16 +2132,6 @@ window.__ModuleLoader__.load({
               title: T.nvProbeHint,
               onClick: () => { const act = nvAct.current; if (act && !act.busy) void act.run() },
             }, h(Icon, { name: 'pulse', size: 14 }), nvBusy ? T.nvProbingShort : T.nvProbeNow))
-          : onHybrid
-            ? h('div', { className: 'ogr-headActions' },
-              // The hybrid page's one action, in the same slot again: creating
-              // a combo is what that page is for. It only opens a form — the
-              // client owns it, so no request is spent to show it.
-              h('button', {
-                className: 'ogr-btn ogr-btn-primary',
-                title: T.hybNewHint,
-                onClick: () => setHybForm((v) => !v),
-              }, h(Icon, { name: 'link', size: 14 }), hybForm ? T.hybCollapse : T.hybNew))
           : showActions
             ? h('div', { className: 'ogr-headActions' },
               h('button', {
@@ -2947,15 +2154,13 @@ window.__ModuleLoader__.load({
             h('div', { className: 'ogr-headText' },
               h('h2', { className: 'ogr-name' }, T.title),
               h('p', { className: 'ogr-desc' },
-                onHybrid ? T.hybSubtitle
-                  : onNvidia ? T.nvSubtitle : onUsage ? T.usageSubtitle : T.subtitle),
+                onNvidia ? T.nvSubtitle : onUsage ? T.usageSubtitle : T.subtitle),
               h('span', {
                 className: 'ogr-statusLine',
-                'data-tone': pollError ? 'bad' : ((onNvidia || onUsage || onHybrid) ? 'idle' : stateTone),
+                'data-tone': pollError ? 'bad' : (onNvidia || onUsage ? 'idle' : stateTone),
               },
                 h('span', { className: 'ogr-statusDot' }),
                 pollError ? T.hostDown
-                  : onHybrid ? T.tabHybrid
                   : onNvidia ? T.tabNvidia : onUsage ? T.tabUsage : stateText),
             ),
             headActions,
@@ -2977,11 +2182,6 @@ window.__ModuleLoader__.load({
               // Mounted only while visible: a hidden tab must not poll, and the
               // host has no way to know which tab the user is on.
               onNvidia ? h(NvTab, { actRef: nvAct, onBusy: setNvBusy }) : null,
-              // Mounted only while visible, like the other pages: a hybrid
-              // reader sees its combos, and nothing else pays for the read.
-              onHybrid ? h(HybridPage, {
-                formOpen: hybForm, onFormToggle: setHybForm,
-              }) : null,
               tab === 'refresh'
                 ? h('div', null, refreshPage, h(SidebarToggle), sessionPage)
                 : null,
@@ -3057,7 +2257,6 @@ window.__ModuleLoader__.load({
           report(NV_NS, MOUNT_CONTRIBUTION.descriptors
             .filter((d) => d.namespace === NV_NS)
             .map((d) => d.method))
-          report(HYB_NS, REMOTE_CONTRIBUTION.hybrid.map((d) => d.method))
         })
         .catch((error) => {
           console.error('[opencodego-buddy] Remote 挂载失败，面板仍会显示但无法调用宿主：', error)

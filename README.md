@@ -8,9 +8,8 @@
 |---|---|
 | 日志 | 实时滚动日志：拉取列表、探活结果、排除原因、写入结果；下方是三个订阅余额区间 |
 | **NVIDIA** | **一键探活**：探活全部模型、逐行显示可用性与延迟、把可用的写回 `nvidia` 路由；「测速」列是历史实测解码速度的加权均值 |
-| **混合** | **planner / executor / reviewer 组合**：右上角「+ 新建」，保存后模型选择器里出现 `hybrid/<组合名>`；选中即注入「规划 → 委派 → 复核」协议，planner 是对话实际落地的路由 |
 | 刷新 | 自动刷新计划（每天 / 每周指定星期 / 按间隔）、侧栏入口开关、会话头状态 |
-| 用量 | 三条路由的真实对话用量：路由卡由账本派生（opencode-go / nvidia / hybrid，未知 provider 用原始 id 兜底）、今日统计、时/天/周柱状图、按模型 token 与实测速度 |
+| 用量 | 两条路由的真实对话用量：路由卡、今日统计、时/天/周柱状图、按模型 token 与实测速度 |
 
 「用量」页的数据只来自 `llm/stream` 对两条路由每次流式调用的包装——**这个页面不向上游发任何请求**，探活请求按构造不经过它，所以上面是真实对话流量，没有合成数字。tok/s 只统计解码窗口且过了两道闸门（窗口 <250ms 或速率 >250 tok/s 都丢弃），免得一次 1ms 的样本把整张卡带到几千。柱状图的三个区间都补齐空桶：没有 token 的日子是零高度柱子，不是轴上消失的一天。
 
@@ -61,12 +60,10 @@ npm test        # node:test，含安装清单守卫（导入集合 ⊆ 拷贝清
 ```
 index.js            opencode-go 那一半的宿主服务；挂 llm/stream 包装器与用量账本
 nvidia.js           NVIDIA 探活服务
-hybrid.js           混合组合：虚拟 provider `hybrid`、编排协议、hybrid_profile 工具
 usage-ledger.js     用量账本：按路由 / 日 / 模型累计 token、TTFT 与解码窗口
-client.js           浏览器 UI（单次 $mount 携带 ogrefresh + nvprobe + hybpanel 三个命名空间）
+client.js           浏览器 UI（单次 $mount 携带 ogrefresh + nvprobe 两个命名空间）
 methods.js          opencode-go 的 Remote 方法表
 nv-methods.js       NVIDIA 的 Remote 方法表
-hybrid-methods.js   混合组合的 Remote 方法表
 typert.host.js      合并后的 Typert 清单
 cordis.patch.yml    bundle 插入行
 locale/ docs/ icon.svg / assets/   本地化、文档、图标（assets 是市场卡片位图）

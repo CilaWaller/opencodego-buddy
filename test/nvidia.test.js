@@ -18,7 +18,6 @@ import {
   vendorOf,
 } from '../nvidia.js'
 import * as nvidiaModule from '../nvidia.js'
-import { HYBRID_METHODS, HYBRID_METHOD_NAMES } from '../hybrid-methods.js'
 import { METHODS, METHOD_NAMES } from '../methods.js'
 import { NV_METHODS, NV_METHOD_NAMES } from '../nv-methods.js'
 import { TYPERT } from '../typert.host.js'
@@ -173,28 +172,24 @@ test('nv methods: neither method takes arguments', () => {
   }
 })
 
-test('typert: one manifest carries all three namespaces, ids unique', () => {
+test('typert: one manifest carries both namespaces, ids unique', () => {
   const ids = TYPERT.invocations.map((i) => i.id)
   assert.equal(new Set(ids).size, ids.length, 'duplicate invocation id')
   const byNamespace = new Map()
   for (const invocation of TYPERT.invocations) {
     byNamespace.set(invocation.namespace, (byNamespace.get(invocation.namespace) ?? 0) + 1)
   }
-  assert.deepEqual([...byNamespace.keys()].sort(), ['hybpanel', 'nvprobe', 'ogrefresh'])
+  assert.deepEqual([...byNamespace.keys()].sort(), ['nvprobe', 'ogrefresh'])
   assert.equal(byNamespace.get('ogrefresh'), METHODS.length)
   assert.equal(byNamespace.get('nvprobe'), NV_METHODS.length)
-  assert.equal(byNamespace.get('hybpanel'), HYBRID_METHODS.length,
-    'the hybrid table is registered from the shared table, not hand-copied')
 })
 
 test('typert: each namespace targets its own service', () => {
   for (const invocation of TYPERT.invocations) {
     if (invocation.namespace === 'ogrefresh') {
       assert.equal(invocation.service, 'ogRefreshPanel')
-    } else if (invocation.namespace === 'nvprobe') {
-      assert.equal(invocation.service, 'nvProbePanel')
     } else {
-      assert.equal(invocation.service, 'hybridPanel')
+      assert.equal(invocation.service, 'nvProbePanel')
     }
   }
 })

@@ -28,8 +28,6 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { METHODS } from './methods.js'
-import { HYBRID_INNER, HYBRID_ROUTE, mountHybrid } from './hybrid.js'
-import { HYBRID_METHODS } from './hybrid-methods.js'
 import { mountNvidia, NV_ROUTE } from './nvidia.js'
 import { createUsageLedger } from './usage-ledger.js'
 
@@ -133,12 +131,7 @@ const SEED_BLOCKED = [
   'muse-spark-1.3-contributor',
 ]
 
-/**
- * `llm`, `tools` and `systemPrompt` belong to the 混合 half (hybrid.js): it
- * registers a virtual provider, a protocol section and one tool. Declared here
- * because Cordis resolves `ctx.<name>` only for injected names.
- */
-export const inject = ['configEditor', 'credentials', 'timer', 'llm', 'tools', 'systemPrompt']
+export const inject = ['configEditor', 'credentials', 'timer']
 
 function now() {
   return new Date().toISOString()
@@ -1279,13 +1272,7 @@ export function apply(ctx) {
   // over the relay's own fetch — so the ledger holds conversation traffic and
   // nothing synthetic.
   const usageLedger = createUsageLedger({ file: USAGE_FILE })
-  /**
-   * Routes whose real traffic the ledger counts. `hybrid` is here so a combo
-   * conversation shows up on the usage page under its own row — the call the
-   * combo delegates to its planner route is excluded below, so the same tokens
-   * are not counted twice.
-   */
-  const watchedRoutes = new Set([ROUTE, NV_ROUTE, HYBRID_ROUTE])
+  const watchedRoutes = new Set([ROUTE, NV_ROUTE])
   /** One-shot flag so an unrecordable response shape is reported, not spammed. */
   let unrecordableFormLogged = false
 
@@ -1308,10 +1295,6 @@ export function apply(ctx) {
 
   ctx.on('llm/stream', (options, next) => {
     if (!options || typeof options !== 'object') return next()
-    // A call the hybrid adapter delegated to its planner route: the combo row
-    // already carries these tokens, and counting them again here would make the
-    // usage page's totals read double.
-    if (options[HYBRID_INNER]) return next()
     const provider = String(options.provider ?? '')
     const model = String(options.model ?? '')
     if (!watchedRoutes.has(provider) || !model) return next()
@@ -1576,29 +1559,6 @@ export function apply(ctx) {
     if (typeof mounted?.dispose === 'function') ctx.effect(() => () => mounted.dispose())
   } catch (error) {
     pushLog('warn', `NVIDIA 探活面板未挂载：${error?.message ?? error}`)
-  }
-
-  // ── hybrid combos (third Remote namespace) ─────────────────────────────
-  // Its own half beside the two routes: a combo names a planner route the
-  // conversation talks to, so the panel edits it while a conversation is
-  // running. A failed mount is reported, never thrown — the log and NVIDIA
-  // pages must survive a host without the llm/tools/systemPrompt services.
-  try {
-    const mounted = mountHybrid(ctx, {
-      version: PKG_VERSION,
-      namespace: 'hybpanel',
-      serviceKey: 'hybridPanel',
-    })
-    // Same guard the opencode-go half uses: a method declared in the table but
-    // missing on the service shows up as a 404 in the browser, never here.
-    const hybridMissing = HYBRID_METHODS.filter((m) => typeof mounted.service[m.method] !== 'function')
-    if (hybridMissing.length > 0) {
-      pushLog('error', `混合组合方法未实现：${hybridMissing.map((m) => m.method).join(', ')}`)
-    }
-    pushLog('info', '混合组合已就绪：模型选择器里会出现 hybrid/<组合名>')
-    if (typeof mounted?.dispose === 'function') ctx.effect(() => () => mounted.dispose())
-  } catch (error) {
-    pushLog('warn', `混合组合面板未挂载：${error?.message ?? error}`)
   }
 
   // Schedule check every 30 seconds, using the timer service when present.
