@@ -377,6 +377,9 @@ export function sanitizeSchedule(input) {
     weekdays,
     time,
     intervalMin,
+    // When true, refresh only fetches the advertised model list and skips the
+    // token-consuming per-model liveness probes. Affects OG manual+auto refresh.
+    listOnly: raw.listOnly === true,
   }
 }
 
@@ -632,6 +635,55 @@ function pruneNegatives(input, nowMs = Date.now()) {
   return sanitizeNegatives(input, nowMs)
 }
 
+const OG_MODEL_KIND = new Set(['ok', 'dead', 'slow', 'carried', 'excluded'])
+
+export function sanitizeOgModelStates(input) {
+  const out = {}
+  if (!input || typeof input !== 'object') return out
+  for (const [id, value] of Object.entries(input)) {
+    if (!isNonEmpty(id) || !value || typeof value !== 'object') continue
+    const kind = OG_MODEL_KIND.has(value.kind) ? value.kind : 'slow'
+    out[id] = {
+      kind,
+      status: Number(value.status) || 0,
+      note: typeof value.note === 'string' ? value.note.slice(0, 160) : '',
+      ms: Number.isFinite(Number(value.ms)) && Number(value.ms) >= 0 ? Number(value.ms) : 0,
+      at: Number(value.at) > 0 ? Number(value.at) : 0,
+    }
+  }
+  return out
+}
+
+export function sanitizeOgLastRun(input) {
+  if (!input || typeof input !== 'object') return null
+  const at = typeof input.at === 'string' ? input.at : ''
+  if (!at) return null
+  return {
+    at,
+    elapsedMs: Number.isFinite(Number(input.elapsedMs)) ? Number(input.elapsedMs) : 0,
+    ok: input.ok !== false,
+    error: typeof input.error === 'string' ? input.error : '',
+    total: Number.isFinite(Number(input.total)) ? Number(input.total) : 0,
+    usable: Number.isFinite(Number(input.usable)) ? Number(input.usable) : 0,
+    probed: Number.isFinite(Number(input.probed)) ? Number(input.probed) : 0,
+  }
+}
+
+export function sanitizeAdvertised(input) {
+  if (!Array.isArray(input)) return []
+  const out = []
+  const seen = new Set()
+  for (const item of input) {
+    const id = typeof item === 'string' ? item : (item && isNonEmpty(item.id) ? String(item.id) : '')
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const name = item && typeof item === 'object' && isNonEmpty(item.name) ? String(item.name) : id
+    out.push({ id, name })
+    if (out.length >= 500) break
+  }
+  return out
+}
+
 export function apply(ctx) {
   const editor = ctx.configEditor
   const credentials = ctx.credentials
@@ -679,6 +731,9 @@ export function apply(ctx) {
       }
     : null
   let negatives = sanitizeNegatives(persisted?.negatives, Date.now())
+  let ogModelStates = sanitizeOgModelStates(persisted?.ogModels)
+  let ogLastRun = sanitizeOgLastRun(persisted?.ogLastRun)
+  let lastAdvertised = sanitizeAdvertised(persisted?.advertised)
 
   // Seed known region-blocked ids so the first refresh does not waste probes.
   // The seed is a one-time bootstrap: re-applying it on every start would keep
@@ -735,6 +790,9 @@ export function apply(ctx) {
         sidebar: sidebarEnabled,
         catalog: catalogCache,
         negatives: pruneNegatives(negatives, Date.now()),
+        ogModels: ogModelStates,
+        ogLastRun,
+        advertised: lastAdvertised,
       })
       writeFileSync(tmp, body, 'utf8')
       renameSync(tmp, STATE_FILE)
@@ -899,6 +957,7 @@ export function apply(ctx) {
 
   /** One probe attempt with an explicit token-limit parameter name. */
   async function probeOnce(key, session, id, signal, tokenParam) {
+    const started = Date.now()
     try {
       const res = await relay.fetch(`${BASE}/chat/completions`, {
         method: 'POST',
@@ -917,7 +976,8 @@ export function apply(ctx) {
         signal,
       })
       const text = await res.text()
-      if (res.ok) return { id, status: res.status, kind: 'ok', note: '' }
+      const ms = Date.now() - started
+      if (res.ok) return { id, status: res.status, kind: 'ok', note: '', ms }
       let note = ''
       try {
         const j = JSON.parse(text)
@@ -925,9 +985,9 @@ export function apply(ctx) {
       } catch {
         note = text.replace(/\s+/g, ' ').slice(0, 120)
       }
-      return { id, status: res.status, kind: classifyStatus(res.status), note }
+      return { id, status: res.status, kind: classifyStatus(res.status), note, ms }
     } catch (error) {
-      return { id, status: 0, kind: 'soft', note: `请求失败 ${error?.message ?? error}` }
+      return { id, status: 0, kind: 'soft', note: `请求失败 ${error?.message ?? error}`, ms: Date.now() - started }
     }
   }
 
@@ -979,7 +1039,47 @@ export function apply(ctx) {
       if (!Array.isArray(body.data)) throw new Error('/models 响应缺少 data 数组')
       const advertised = body.data.filter((m) => m && isNonEmpty(m.id))
       const ids = [...new Set(advertised.map((m) => String(m.id)))]
+      lastAdvertised = ids.map((id) => {
+        const m = advertised.find((x) => String(x.id) === id)
+        return { id, name: m && isNonEmpty(m.name) ? String(m.name) : id }
+      })
       pushLog('info', `订阅列表：${advertised.length} 个模型`)
+
+      const listOnly = schedule.listOnly === true
+      if (listOnly) {
+        const completedAt = Date.now()
+        lastResult = {
+          ok: true,
+          trigger,
+          at: now(),
+          elapsedMs: completedAt - started,
+          total: advertised.length,
+          count: advertised.length,
+          added: [],
+          removed: [],
+          changed: false,
+          probed: 0,
+          reused: 0,
+          skipped: 0,
+          listOnly: true,
+          models: lastAdvertised.map((m) => ({ id: m.id, name: m.name })),
+        }
+        ogLastRun = {
+          at: lastResult.at,
+          trigger,
+          ok: true,
+          count: advertised.length,
+          added: [],
+          removed: [],
+          changed: false,
+          listOnly: true,
+          error: '',
+        }
+        lastFiredAt = completedAt
+        schedulePersist()
+        pushLog('info', `仅刷新列表完成：获取到 ${advertised.length} 个模型（未执行探活）`)
+        return lastResult
+      }
 
       const fingerprint = fingerprintModels(advertised)
       const plannedAt = Date.now()
@@ -998,6 +1098,22 @@ export function apply(ctx) {
         pushLog('info', `跳过 ${skipped.id}（${skipped.reason}）`)
       }
       pushLog('info', `复用 ${plan.carry.length} 个，待探活 ${plan.probe.length} 个${plan.trusted ? '（目录未变化）' : ''}`)
+
+      // Record per-model states for this run so the model list page can render.
+      const runStamp = Date.now()
+      for (const id of plan.carry) {
+        ogModelStates[id] = { ...(ogModelStates[id] || {}), kind: 'carried', status: 200, note: '沿用上次可用结果', ms: ogModelStates[id]?.ms || 0, at: runStamp }
+      }
+      for (const skipped of plan.skipped) {
+        ogModelStates[skipped.id] = {
+          ...(ogModelStates[skipped.id] || {}),
+          kind: 'excluded',
+          status: Number(skipped.status) || 0,
+          note: skipped.reason || '已排除',
+          ms: 0,
+          at: runStamp,
+        }
+      }
 
       const queue = plan.probe
       const total = queue.length
@@ -1020,6 +1136,8 @@ export function apply(ctx) {
           const id = queue[index]
           const r = await probe(key, session, id, timeoutSignal(PROBE_TIMEOUT_MS, abortController.signal))
           results.push(r)
+          const probeKind = r.kind === 'ok' ? 'ok' : r.kind === 'hard' ? 'dead' : 'slow'
+          ogModelStates[r.id] = { kind: probeKind, status: r.status || 0, note: r.note || '', ms: Number(r.ms) || 0, at: Date.now() }
           done += 1
           progress = { phase: 'probing', done, total }
           if (r.kind === 'ok') {
@@ -1155,6 +1273,15 @@ export function apply(ctx) {
         skipped: plan.skipped.length,
         models: models.map((m) => ({ id: m.id, name: m.name })),
       }
+      ogLastRun = {
+        at: lastResult.at,
+        elapsedMs: lastResult.elapsedMs,
+        ok: true,
+        error: '',
+        total: advertised.length,
+        usable: models.length,
+        probed: total,
+      }
       pushLog('info', `刷新完成：${models.length} 个模型，探活 ${total} 个，用时 ${lastResult.elapsedMs} ms`)
       return lastResult
     } catch (error) {
@@ -1163,6 +1290,15 @@ export function apply(ctx) {
         : (error && error.message ? error.message : String(error))
       pushLog('error', `刷新失败：${message}`)
       lastResult = { ok: false, trigger, at: now(), error: message, elapsedMs: Date.now() - started }
+      ogLastRun = {
+        at: lastResult.at,
+        elapsedMs: lastResult.elapsedMs,
+        ok: false,
+        error: message,
+        total: lastAdvertised.length,
+        usable: 0,
+        probed: 0,
+      }
       return lastResult
     } finally {
       running = false
@@ -1398,6 +1534,84 @@ export function apply(ctx) {
     })()
   })
 
+  function buildModelList() {
+    let configured = []
+    let routeError = null
+    try {
+      const { route } = findRouteEntry()
+      const arr = Array.isArray(route.models) ? route.models : []
+      configured = arr.map((m) => (typeof m === 'string' ? m : m && isNonEmpty(m.id) ? m.id : '')).filter(isNonEmpty).map(String)
+    } catch (error) {
+      // Route may not exist yet; the list can still show advertised/known models.
+      routeError = error?.message ? String(error.message) : String(error)
+    }
+    const configSet = new Set(configured)
+
+    const known = []
+    const seen = new Set()
+    const push = (id, name) => {
+      const key = String(id || '')
+      if (!isNonEmpty(key) || seen.has(key)) return
+      seen.add(key)
+      known.push({ id: key, name: isNonEmpty(name) ? String(name) : key })
+    }
+    for (const m of lastAdvertised) push(m.id, m.name)
+    for (const id of Object.keys(ogModelStates)) push(id, id)
+    for (const id of configured) push(id, id)
+    for (const id of (catalogCache?.usableIds || [])) push(id, id)
+
+    const nowMs = Date.now()
+    const models = known.map(({ id, name }) => {
+      const st = ogModelStates[id]
+      const neg = negatives[id]
+      let kind = st?.kind || 'unknown'
+      let status = st?.status || 0
+      let note = st?.note || ''
+      let ms = Number(st?.ms) || 0
+      let at = Number(st?.at) || 0
+
+      if (!st && neg && Number(neg.until) > nowMs) {
+        kind = neg.hard ? 'excluded' : 'slow'
+        status = Number(neg.status) || 0
+        note = neg.reason || ''
+        at = 0
+      }
+      if (!st && !neg && Array.isArray(catalogCache?.usableIds) && catalogCache.usableIds.includes(id)) {
+        kind = 'carried'
+        status = 200
+        note = '在可用缓存中'
+        at = Number(catalogCache?.at) || 0
+      }
+      return {
+        id,
+        name,
+        inConfig: configSet.has(id),
+        kind,
+        status,
+        note,
+        ms,
+        at: at ? new Date(at).toISOString() : null,
+      }
+    })
+
+    const rank = { ok: 0, carried: 0, slow: 1, dead: 2, excluded: 2, unknown: 3 }
+    models.sort((a, b) => (rank[a.kind] ?? 3) - (rank[b.kind] ?? 3) || a.id.localeCompare(b.id))
+
+    const okCount = models.filter((m) => m.kind === 'ok' || m.kind === 'carried').length
+    return {
+      models,
+      routeError,
+      counts: {
+        total: models.length,
+        ok: okCount,
+        dead: models.filter((m) => m.kind === 'dead').length,
+        slow: models.filter((m) => m.kind === 'slow').length,
+        excluded: models.filter((m) => m.kind === 'excluded').length,
+        inConfig: configured.length,
+      },
+    }
+  }
+
   const service = {
     /** Start a refresh in the background; poll status() for progress. */
     refresh(force) {
@@ -1412,6 +1626,7 @@ export function apply(ctx) {
       const epochNum = Number.isFinite(Number(epoch)) ? Number(epoch) : 0
       const sameEpoch = epochNum === logEpoch
       const list = sameEpoch ? logs.filter((entry) => entry.seq > cursorNum) : logs.slice()
+      const modelList = buildModelList()
       return {
         running,
         progress: progress ? { ...progress } : null,
@@ -1420,6 +1635,10 @@ export function apply(ctx) {
         logEpoch,
         logReset: !sameEpoch,
         lastResult,
+        lastRun: ogLastRun ? { ...ogLastRun } : null,
+        models: modelList.models,
+        counts: modelList.counts,
+        routeError: modelList.routeError,
         schedule: { ...schedule, nextFire: nextFireInfo(schedule, armedAt, Date.now(), lastFiredKey) },
         prefs: { sidebar: sidebarEnabled },
         session: {

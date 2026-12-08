@@ -264,9 +264,9 @@ test('contract: the NVIDIA tab is only mounted while selected', () => {
   // Mounting it unconditionally would keep a hidden tab polling the host. The
   // props carry the probe action up to the card header (see pages.test.js).
   assert.match(client, /onNvidia \? h\(NvTab, \{ actRef: nvAct, onBusy: onNvReport \}\) : null/)
-  // The tab entry carries its badge: the usable-model count travels with the
-  // tab, so the verdict is visible without switching pages.
-  assert.match(client, /\{ id: 'nvidia', label: T\.tabNvidia, badge: nvOkCount \}/)
+  // NVIDIA tab has no count badge (per product decision); OpenCode Go leads.
+  assert.match(client, /\{ id: 'nvidia', label: T\.tabNvidia \}/)
+  assert.doesNotMatch(client, /\{ id: 'nvidia', label: T\.tabNvidia, badge: nvOkCount \}/)
 })
 
 test('contract: the NVIDIA page shows latency, the point of the table', () => {

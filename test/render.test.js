@@ -293,13 +293,14 @@ test('render: all four pages mount and render content without throwing', async (
   // Every tab, walked by clicking through them the way a reader would, with
   // the content that identifies that page checked on arrival.
   const expected = [
-    // The log page carries its own count/clear row, then the balance below.
-    ['日志', ['条记录', '清除', '订阅余额', '滚动', '42']],
+    // The first page is the OpenCode Go model list (auto-discovered), with the
+    // balance below and the refresh log collapsed inside it.
+    ['OpenCode Go', ['可用', '订阅余额', '刷新日志', '滚动', '42']],
     ['NVIDIA', ['一键探活', '测速', '不可用']],
     // The next-fire moved from a trailing hint to a first-class row: its
     // label is the title now, and the schedule hint fills it when disabled.
     ['刷新', ['自动刷新', '侧栏入口', '下次自动刷新']],
-    ['用量', ['按路由', '按模型', 'OpenCode Go', 'NVIDIA', '52', '近 14 天', '时', '天', '周']],
+    ['用量', ['按路由', '按模型', 'OpenCode Go', 'NVIDIA', '52', '逐小时', '时', '天', '周']],
   ]
   const seen = {}
   for (const [label, fragments] of expected) {
@@ -317,8 +318,8 @@ test('render: all four pages mount and render content without throwing', async (
 
   // The balance belongs to the log page only, and the sidebar switch to the
   // refresh page only: the two must not travel together.
-  assert.ok(seen['日志'].includes('订阅余额') && !seen['日志'].includes('侧栏入口'),
-    'the log page shows the balance without the sidebar switch')
+  assert.ok(seen['OpenCode Go'].includes('订阅余额') && !seen['OpenCode Go'].includes('侧栏入口'),
+    'the model list page shows the balance without the sidebar switch')
   assert.ok(seen['刷新'].includes('侧栏入口') && !seen['刷新'].includes('订阅余额'),
     'the refresh page shows the switch without the balance')
   // The usage page counts traffic, and says it is not the subscription balance.
@@ -370,11 +371,11 @@ test('render: the chart switches span and draws one bar per bucket', async () =>
     return []
   })
 
-  // The default span is "day": 14 bars, one per recent day.
-  assert.equal(countBars(), 14, 'the day view draws 14 bars')
+  // The default span is "hour": 24 bars, one per hour of today.
+  assert.equal(countBars(), 24, 'the hour view draws 24 bars')
   assert.ok(barHeights().some((h) => h !== '0%'), 'a non-zero bar has a height')
 
-  for (const [label, expectedCount] of [['时', 24], ['周', 8]]) {
+  for (const [label, expectedCount] of [['天', 14], ['周', 8]]) {
     clickSeg(root, label)
     await settle()
     assert.equal(countBars(), expectedCount, `the ${label} view draws ${expectedCount} bars`)
@@ -556,4 +557,84 @@ test('render: a page with no ledger data says so instead of showing zeroes', asy
   const printed = runtime.text(root.output).join(' ')
   assert.ok(/还没有记录/.test(printed), 'the empty state explains how counting starts')
   assert.doesNotMatch(printed, /NaN|undefined/, 'no placeholder leaks into the text')
+})
+
+test('render: the OpenCode Go speed column reports ledger history, not the probe', async () => {
+  const runtime = createRuntime()
+  const { api } = await loadClient()
+  const remotes = remoteStubs()
+  const baseStatus = await remoteStubs()['remote.ogrefresh'].status()
+  remotes['remote.ogrefresh'].status = async () => ({
+    ...baseStatus,
+    routeError: null,
+    counts: { total: 2, ok: 1, dead: 0, slow: 1, excluded: 0, inConfig: 2 },
+    // One row with a measured decode window and one without: the ledger in
+    // remoteStubs() holds `opencode-go::gpt-5` at 34 tok/s and nothing for the
+    // second id, so exactly one cell must carry a number.
+    models: [
+      {
+        id: 'gpt-5', name: 'gpt-5', inConfig: true, kind: 'ok', status: 200, note: '', ms: 320,
+        at: new Date().toISOString(),
+      },
+      {
+        id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', inConfig: true, kind: 'slow',
+        status: 200, note: '首包 2.9 s', ms: 2_900, at: new Date().toISOString(),
+      },
+    ],
+  })
+  const registered = []
+  const ctx = {
+    locale: { getLocale: () => ({ active: 'zh-CN' }), subscribe: () => () => {} },
+    effect: () => () => {},
+    slots: {
+      inject: (_name, register) => { registered.push(register()); return () => {} },
+      register: (meta, Component) => ({ meta, Component }),
+    },
+    remote: { $mount: async () => {} },
+    get: (key) => remotes[key],
+    on: () => () => {},
+  }
+  const { apply } = api((id) => {
+    if (id === 'react') return runtime.react
+    if (id === 'react/jsx-runtime') {
+      return { jsx: runtime.react.createElement, jsxs: runtime.react.createElement, Fragment: runtime.react.Fragment }
+    }
+    throw new Error(`unexpected require: ${id}`)
+  })
+  await apply(ctx)
+  const Panel = registered.find((entry) => entry.meta.name === 'settings.section').Component
+  const root = runtime.mount(runtime.react.createElement(Panel, {}))
+  clickTab(root, 'OpenCode Go')
+  await settle()
+  await settle()
+
+  // Four columns, the last one being the historical rate.
+  const headers = () => {
+    const tables = collect(root.output, (node) => {
+      if (node.type === 'table' && node.props && node.props.className === 'ogr-nvTable') return [node]
+      return []
+    })
+    const cells = collect(tables[0], (node) => (node.type === 'th' ? [node] : []))
+    return cells.map((cell) => runtime.text(cell).join(' '))
+  }
+  const speedCells = () => collect(root.output, (node) => {
+    if (node.type === 'td' && node.props && node.props.className === 'ogr-nvNum ogr-nvRate') return [node]
+    return []
+  })
+  const readRow = (id) => collect(root.output, (node) => {
+    if (node.type === 'tr' && node.props && node.props['data-kind'] !== undefined) {
+      const printed = runtime.text(node).join(' ')
+      if (printed.includes(id)) return [printed]
+      return []
+    }
+    return []
+  })[0]
+
+  assert.deepEqual(headers(), ['模型', '状态', '延迟 (ms)', '测速'],
+    'the OpenCode Go table is the four-column model/state/latency/speed layout')
+  assert.equal(speedCells().length, 2, 'every model row carries a speed cell')
+  const measured = readRow('gpt-5')
+  assert.match(measured || '', /\b34\b/, `the measured rate prints its number: ${measured}`)
+  const noHistory = readRow('claude-sonnet-4-5')
+  assert.ok(noHistory && noHistory.includes('—'), `a model with no history reads as —: ${noHistory}`)
 })

@@ -58,14 +58,15 @@ window.__ModuleLoader__.load({
       ? Math.min(baseMs * 2 ** (fails - 1), POLL_FAIL_MAX_MS)
       : baseMs)
 
-    const DEFAULT_SCHEDULE = { enabled: false, mode: 'daily', weekdays: [1], time: '09:00', intervalMin: 60 }
+    const DEFAULT_SCHEDULE = { enabled: false, mode: 'daily', weekdays: [1], time: '09:00', intervalMin: 60, listOnly: false }
 
     const ZH = {
       locale: 'zh-CN',
       title: '模型目录刷新',
       tabsLabel: '页面切换',
       tabRefresh: '刷新',
-      tabLog: '日志',
+      tabLog: 'OpenCode Go',
+      tabLogSection: '刷新日志',
       subtitle: '保持 OpenCode Go 模型目录新鲜、可用',
       statusReady: '目录已就绪',
       statusIdle: '待命',
@@ -93,6 +94,7 @@ window.__ModuleLoader__.load({
       probed: (done, total) => `探活进度 ${done}/${total}`,
       writing: '正在写入配置…',
       autoRefresh: '自动刷新',
+      listOnly: '只刷新列表',
       autoOn: '已开启',
       autoOff: '已关闭',
       mode: '执行方式',
@@ -125,6 +127,22 @@ window.__ModuleLoader__.load({
       removed: '移除 ',
       none: '无',
       resultMeta: (at, count, ms) => `${at} · ${count} 个模型 · ${ms} ms`,
+      ogEmpty: '还没有模型数据，点右上角「立即刷新」拉取并探活。',
+      ogIdle: '显示上次刷新得到的模型状态；刷新时会自动发现并加入新模型。',
+      ogSummary: (ok, total, inConfig) => `可用 ${ok} / ${total} 个模型，已写入目录 ${inConfig} 个`,
+      ogLastRun: (at, ms) => `上次 ${at} · ${ms}`,
+      ogStateOk: '可用',
+      ogStateDead: '不可用',
+      ogStateSlow: '不稳定',
+      ogStateExcluded: '已排除',
+      ogStateCarried: '沿用',
+      ogStateUnknown: '未探测',
+      ogColModel: '模型',
+      ogColState: '状态',
+      ogColMs: '延迟 (ms)',
+      ogInCatalog: '在目录',
+      ogNotInCatalog: '未写入',
+      ogRouteUnavailable: '无法读取 opencode-go 路由配置',
       rolling: '滚动',
       weekly: '每周',
       monthly: '每月',
@@ -212,7 +230,8 @@ window.__ModuleLoader__.load({
       title: 'Catalog refresh',
       tabsLabel: 'Sections',
       tabRefresh: 'Refresh',
-      tabLog: 'Log',
+      tabLog: 'OpenCode Go',
+      tabLogSection: 'Refresh log',
       subtitle: 'Keep your OpenCode Go model catalog fresh and usable',
       statusReady: 'Catalog ready',
       statusIdle: 'Idle',
@@ -240,6 +259,7 @@ window.__ModuleLoader__.load({
       probed: (done, total) => `Probing ${done}/${total}`,
       writing: 'Writing config…',
       autoRefresh: 'Auto refresh',
+      listOnly: 'List only',
       autoOn: 'On',
       autoOff: 'Off',
       mode: 'Schedule',
@@ -272,6 +292,22 @@ window.__ModuleLoader__.load({
       removed: 'Removed ',
       none: 'none',
       resultMeta: (at, count, ms) => `${at} · ${count} models · ${ms} ms`,
+      ogEmpty: 'No model data yet. Click “Refresh now” to fetch and probe.',
+      ogIdle: 'Shows model states from the last refresh; new models are discovered automatically on refresh.',
+      ogSummary: (ok, total, inConfig) => `${ok} / ${total} usable · ${inConfig} written to catalog`,
+      ogLastRun: (at, ms) => `Last ${at} · ${ms}`,
+      ogStateOk: 'Usable',
+      ogStateDead: 'Unavailable',
+      ogStateSlow: 'Unstable',
+      ogStateExcluded: 'Excluded',
+      ogStateCarried: 'Carried over',
+      ogStateUnknown: 'Unprobed',
+      ogColModel: 'Model',
+      ogColState: 'State',
+      ogColMs: 'Latency (ms)',
+      ogInCatalog: 'In catalog',
+      ogNotInCatalog: 'Not written',
+      ogRouteUnavailable: 'Unable to read opencode-go route config',
       rolling: 'Rolling',
       weekly: 'Weekly',
       monthly: 'Monthly',
@@ -483,6 +519,7 @@ window.__ModuleLoader__.load({
       && a.mode === b.mode
       && a.time === b.time
       && a.intervalMin === b.intervalMin
+      && a.listOnly === b.listOnly
       && JSON.stringify(a.weekdays) === JSON.stringify(b.weekdays)
 
     const fmtTime = (iso) => {
@@ -572,6 +609,11 @@ window.__ModuleLoader__.load({
     const css = `
 /* Four-tab card in the style of DSH CodeArts: one settings card, a compact
    header, a segmented tab strip, and one active panel. Theme tokens only. */
+.ogr-usagePanel{--og-accent:var(--dsw-alias-brand-primary);--og-good:var(--dsw-alias-state-success-primary,var(--og-accent));--og-warn:var(--dsw-alias-state-warn-primary,var(--og-accent));--og-bad:var(--dsw-alias-state-error-primary,var(--og-accent));box-sizing:border-box;max-width:1100px;margin:0 auto;padding:24px 24px 40px;color:var(--dsw-alias-label-primary);display:flex;flex-direction:column;gap:16px;min-height:100%}
+.ogr-usagePanelHead{display:flex;flex-direction:column;gap:6px}
+.ogr-usagePanelTitle{margin:0;font-size:22px;line-height:1.2;font-weight:700;color:var(--dsw-alias-label-primary)}
+.ogr-usagePanelSub{margin:0;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-secondary)}
+.ogr-usagePanelBody{min-width:0}
 .ogr-root{--og-accent:var(--dsw-alias-brand-primary);--og-good:var(--dsw-alias-state-success-primary,var(--og-accent));--og-warn:var(--dsw-alias-state-warn-primary,var(--og-accent));--og-bad:var(--dsw-alias-state-error-primary,var(--og-accent));box-sizing:border-box;width:100%;max-width:none;padding:calc(16px + var(--dsh-frame-top-clearance,0px)) clamp(16px,2vw,24px) 32px;color:var(--dsw-alias-label-primary);overflow:auto}
 .ogr-card{border:.5px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l2));border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-1));box-sizing:border-box;width:100%;max-width:none}
 .ogr-head{align-items:flex-start;gap:12px;padding:14px 16px;display:flex;flex-wrap:wrap}
@@ -701,6 +743,11 @@ window.__ModuleLoader__.load({
 /* Latency is the reason this table exists, so it gets tabular figures. */
 .ogr-nvNum{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary)}
 .ogr-nvTable tr[data-kind='ok'] .ogr-nvNum{font-weight:600}
+
+.ogr-logDetails{margin-top:10px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2);padding:0 10px 10px}
+.ogr-logDetails>.ogr-loghead{margin-top:8px}
+.ogr-logSummary{cursor:pointer;padding:10px 0;font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary);display:flex;align-items:center;justify-content:space-between;gap:8px;list-style:none}
+.ogr-logSummary::-webkit-details-marker{display:none}
 .ogr-nvTable tr[data-kind='dead'] td{opacity:.62}
 /* The measured rate is history, not this run's verdict: it reads quieter
    than the latency beside it and never carries a tone of its own. */
@@ -1165,6 +1212,20 @@ window.__ModuleLoader__.load({
       return h('span', { className: 'ogr-nvBadge', 'data-tone': NV_TONE[kind] || 'none' }, label)
     }
 
+    const OG_TONE = { ok: 'ok', dead: 'bad', slow: 'warn', carried: 'ok', excluded: 'bad', unknown: 'none' }
+    const OG_LABEL = {
+      ok: () => T.ogStateOk,
+      dead: () => T.ogStateDead,
+      slow: () => T.ogStateSlow,
+      carried: () => T.ogStateCarried,
+      excluded: () => T.ogStateExcluded,
+      unknown: () => T.ogStateUnknown,
+    }
+    function OgBadge({ kind }) {
+      const label = OG_LABEL[kind] ? OG_LABEL[kind]() : T.ogStateUnknown
+      return h('span', { className: 'ogr-nvBadge', 'data-tone': OG_TONE[kind] || 'none' }, label)
+    }
+
     /**
      * The whole NVIDIA page.
      *
@@ -1379,7 +1440,7 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState('')
       const [tip, setTip] = useState(null)
       /** Which span the bar chart draws: this day's hours, recent days, weeks. */
-      const [range, setRange] = useState('day')
+      const [range, setRange] = useState('hour')
 
       // Only the visible tab polls — it is mounted, and nothing else is. 20s is
       // generous for a page whose numbers move when a reply finishes, not when
@@ -1759,6 +1820,7 @@ window.__ModuleLoader__.load({
     }
 
 
+    /** Icon for the global right-side panel list entry. */
     function Panel() {
       useLocaleTick()
       const [schedule, setSchedule] = useState(DEFAULT_SCHEDULE)
@@ -1788,6 +1850,8 @@ window.__ModuleLoader__.load({
       const [nvBusy, setNvBusy] = useState(false)
       const [nvProgress, setNvProgress] = useState(null)
       const [nvOkCount, setNvOkCount] = useState(null)
+      /** Measured decode rate per OG model id, from the local usage ledger. */
+      const [ogSpeeds, setOgSpeeds] = useState({})
       /** Fold the NVIDIA page's report into the header's render state. */
       const onNvReport = (report) => {
         if (!report || typeof report !== 'object') return
@@ -1867,6 +1931,7 @@ window.__ModuleLoader__.load({
                   weekdays: snapshot.schedule.weekdays,
                   time: snapshot.schedule.time,
                   intervalMin: snapshot.schedule.intervalMin,
+                  listOnly: snapshot.schedule.listOnly === true,
                 }
                 setSchedule((prev) => (sameSchedule(prev, next) ? prev : next))
               }
@@ -1881,6 +1946,19 @@ window.__ModuleLoader__.load({
               setPollError(e && e.message ? e.message : T.hostUnavailable)
               return // no further tick: the reader gets a retry button
             }
+          }
+          // Historical decode speed for OG model list (same source as NVIDIA).
+          try {
+            const ledger = unwrap(await apiOf().ledger(), 'ledger')
+            if (!stopped && ledger && Array.isArray(ledger.models)) {
+              const next = {}
+              for (const row of ledger.models) {
+                if (row && row.provider === ROUTE_OG && Number.isFinite(row.tps)) next[row.model] = row.tps
+              }
+              setOgSpeeds((prev) => (sameKeys(prev, next) ? prev : next))
+            }
+          } catch {
+            // No measured history; speed column stays "—".
           }
           if (!stopped) {
             const hidden = typeof document !== 'undefined' && document.hidden
@@ -1952,6 +2030,7 @@ window.__ModuleLoader__.load({
             weekdays: saved.weekdays,
             time: saved.time,
             intervalMin: saved.intervalMin,
+            listOnly: saved.listOnly === true,
           })
         } catch (e) {
           setError(e.message)
@@ -2017,7 +2096,7 @@ window.__ModuleLoader__.load({
       // answer onto the tab itself, so switching is not the only way to know.
       const tabItems = [
         { id: 'log', label: T.tabLog },
-        { id: 'nvidia', label: T.tabNvidia, badge: nvOkCount },
+        { id: 'nvidia', label: T.tabNvidia },
         { id: 'refresh', label: T.tabRefresh },
         { id: 'usage', label: T.tabUsage },
       ]
@@ -2029,10 +2108,7 @@ window.__ModuleLoader__.load({
             : status.running && progress
               ? (progress.phase === 'probing' ? T.probed(progress.done, progress.total) : T.writing)
               : null,
-          progressPct !== null
-            ? h('div', { className: 'ogr-progress' },
-              h('div', { className: 'ogr-progress-fill', style: { width: `${progressPct}%` } }))
-            : null,
+
         ),
         h('div', { className: 'ogr-entry' },
           h('div', { className: 'ogr-row' },
@@ -2041,6 +2117,14 @@ window.__ModuleLoader__.load({
               value: schedule.enabled,
               onChange: () => void saveSchedule({ ...schedule, enabled: !schedule.enabled }),
               label: T.autoRefresh, onText: T.autoOn, offText: T.autoOff,
+            }),
+          ),
+          h('div', { className: 'ogr-row' },
+            h('span', { className: 'ogr-label' }, T.listOnly),
+            h(SwitchControl, {
+              value: schedule.listOnly === true,
+              onChange: () => void saveSchedule({ ...schedule, listOnly: !schedule.listOnly }),
+              label: T.listOnly, onText: T.autoOn, offText: T.autoOff,
             }),
           ),
           h('div', { className: 'ogr-row' },
@@ -2104,29 +2188,66 @@ window.__ModuleLoader__.load({
         ),
       )
 
+      const ogModels = Array.isArray(status.models) ? status.models : []
+      const ogCounts = status.counts || { total: 0, ok: 0, dead: 0, slow: 0, excluded: 0, inConfig: 0 }
+      const ogLastRun = status.lastRun || null
+      const ogRouteError = status.routeError || null
+      const ogStatusText = ogRouteError
+        ? ogRouteError
+        : error
+          ? error
+          : status.running
+            ? (progress && progress.total > 0 ? T.probed(progress.done, progress.total) : T.refreshing)
+            : ogLastRun && !ogLastRun.error && ogCounts.total > 0
+              ? T.ogSummary(ogCounts.ok, ogCounts.total, ogCounts.inConfig)
+              : T.ogIdle
+
       const logPage = h('div', null,
-        h('div', { className: 'ogr-loghead' },
-          h('span', { className: 'ogr-meta' }, T.logCount(logs.length)),
-          h('button', {
-            className: 'ogr-btn', disabled: logs.length === 0, onClick: clear,
-          }, T.clear),
+        h('div', { className: 'ogr-nvAction' },
+          h('span', {
+            className: 'ogr-notice ogr-nvStatus',
+            'data-tone': error || ogRouteError ? 'error' : undefined,
+          }, ogStatusText),
         ),
-        h('div', {
-          className: 'ogr-log', ref: logRef, role: 'log', 'aria-live': 'polite',
-          onScroll: (e) => {
-            const el = e.currentTarget
-            stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 32
-          },
-        }, logs.length === 0
-          ? h('div', { className: 'ogr-empty-state' }, T.logEmptyTitle)
-          : logs.map((line, i) => h('div', {
-            key: line.seq ?? `${line.at}-${i}`,
-            className: 'ogr-line',
-            style: { color: LEVEL_COLOR[line.level] || LEVEL_COLOR.info },
-          },
-            h('span', { className: 'ogr-ts', title: fmtTime(line.at) }, fmtAgo(line.at)),
-            h('span', null, line.message),
-          ))),
+
+        ogLastRun && ogLastRun.error
+          ? h('div', { className: 'ogr-result-error', style: { marginTop: '8px' } }, ogLastRun.error)
+          : null,
+
+        h('div', { className: 'ogr-nvStats' },
+          h('span', { className: 'ogr-nvStat', 'data-tone': 'ok' }, `${T.ogStateOk} ${ogCounts.ok}`),
+          h('span', { className: 'ogr-nvStat', 'data-tone': 'bad' }, `${T.ogStateDead} ${ogCounts.dead}`),
+          h('span', { className: 'ogr-nvStat', 'data-tone': 'warn' }, `${T.ogStateSlow} ${ogCounts.slow}`),
+          h('span', { className: 'ogr-nvStat', 'data-tone': 'none' }, `${T.ogStateExcluded} ${ogCounts.excluded || 0}`),
+          h('span', { className: 'ogr-nvStat', 'data-tone': 'none' }, `${T.ogInCatalog} ${ogCounts.inConfig}`),
+          ogLastRun && ogLastRun.at && !ogLastRun.error
+            ? h('span', { className: 'ogr-meta', style: { marginLeft: 'auto' } },
+              T.ogLastRun(nvWhen(ogLastRun.at), nvMs(ogLastRun.elapsedMs)))
+            : null,
+        ),
+
+        h('div', { className: 'ogr-nvTablewrap' },
+          ogModels.length === 0
+            ? h('div', { className: 'ogr-nvEmpty' }, ogRouteError ? T.ogRouteUnavailable : T.ogEmpty)
+            : h('table', { className: 'ogr-nvTable' },
+              h('thead', null, h('tr', null,
+                h('th', null, T.ogColModel),
+                h('th', null, T.ogColState),
+                h('th', { className: 'ogr-nvNum', title: T.ogColMs }, T.ogColMs),
+                h('th', { className: 'ogr-nvNum', title: T.nvSpeedTip }, T.nvColSpeed),
+              )),
+              h('tbody', null, ogModels.map((m) => h('tr', { key: m.id, 'data-kind': m.kind === 'carried' ? 'ok' : m.kind },
+                h('td', null, h('div', { className: 'ogr-nvId', title: m.id }, m.id,
+                  m.inConfig ? null : h('span', { className: 'ogr-nvIdTag' }, T.ogNotInCatalog))),
+                h('td', null, h(OgBadge, { kind: m.kind })),
+                h('td', { className: 'ogr-nvNum', title: m.status ? `HTTP ${m.status}` : undefined }, nvMs(m.ms)),
+                h('td', { className: 'ogr-nvNum ogr-nvRate', title: Number.isFinite(ogSpeeds[m.id]) ? `${ogSpeeds[m.id]} tok/s` : undefined },
+                  rateLabel(ogSpeeds[m.id])),
+              ))),
+            ),
+        ),
+        h('p', { className: 'ogr-hint', style: { marginTop: '8px' } }, T.ogIdle),
+
         result
           ? h('div', { className: 'ogr-summary', 'data-ok': result.ok !== false ? 'true' : 'false' },
             h('div', { className: 'ogr-sumtitle' }, T.lastRefresh),
@@ -2150,6 +2271,35 @@ window.__ModuleLoader__.load({
               ),
           )
           : null,
+
+        h('details', { className: 'ogr-logDetails' },
+          h('summary', { className: 'ogr-logSummary' },
+            h('span', null, T.tabLogSection),
+            h('span', { className: 'ogr-meta' }, T.logCount(logs.length)),
+          ),
+          h('div', { className: 'ogr-loghead' },
+            h('span', { className: 'ogr-meta' }, T.logCount(logs.length)),
+            h('button', {
+              className: 'ogr-btn', disabled: logs.length === 0, onClick: clear,
+            }, T.clear),
+          ),
+          h('div', {
+            className: 'ogr-log', ref: logRef, role: 'log', 'aria-live': 'polite',
+            onScroll: (e) => {
+              const el = e.currentTarget
+              stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 32
+            },
+          }, logs.length === 0
+            ? h('div', { className: 'ogr-empty-state' }, T.logEmptyTitle)
+            : logs.map((line, i) => h('div', {
+              key: line.seq ?? `${line.at}-${i}`,
+              className: 'ogr-line',
+              style: { color: LEVEL_COLOR[line.level] || LEVEL_COLOR.info },
+            },
+              h('span', { className: 'ogr-ts', title: fmtTime(line.at) }, fmtAgo(line.at)),
+              h('span', null, line.message),
+            ))),
+        ),
       )
 
       // Compact form of the old session page: status, hits and the header on
@@ -2243,18 +2393,7 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'ogr-statusDot' }),
                 pollError ? T.hostDown
                   : onNvidia ? T.tabNvidia : onUsage ? T.tabUsage : stateText),
-              // The refresh progress belongs beside the status text: a bar
-              // buried two pages deep is invisible from the other tabs, and
-              // "how far along is it" is the question a running refresh begs.
-              progressPct !== null && !onNvidia && !onUsage
-                ? h('span', { className: 'ogr-headProgress' },
-                  h('div', { className: 'ogr-progress' },
-                    h('div', { className: 'ogr-progress-fill', style: { width: `${progressPct}%` } })),
-                  h('span', { className: 'ogr-headProgressText' },
-                    progress && progress.phase === 'probing'
-                      ? T.progressOf(progress.done, progress.total)
-                      : T.writing))
-                : null,
+
             ),
             headActions,
           ),
@@ -2325,6 +2464,7 @@ window.__ModuleLoader__.load({
         order: 25,
         label: () => T.title,
       }, Panel)))
+
       // Quota card sits in the sidebar foot stack, above the user/account
       // row. The slot owner passes `wide`, so the card hides in the rail.
       stops.push(ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
