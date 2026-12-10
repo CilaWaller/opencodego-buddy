@@ -1,19 +1,20 @@
-# opencodego-buddy 安装说明（换电脑用）v1.13.0
+# opencodego-buddy 安装说明（换电脑用）v1.15.0
 
-让你的 **opencode-go / nvidia 可用模型列表保持最新**：按订阅模型逐个探活，把真正能对话的写回 `llm-pi-ai` 路由，并按计划自动刷新；同一张设置卡里还有会话头注入与本地用量账本。
+让你的 **opencode-go / commandcode / nvidia 可用模型列表保持最新**：按订阅模型逐个探活，把真正能对话的写回 `llm-pi-ai` 路由，并按计划自动刷新；同一张设置卡里还有会话头注入与本地用量账本。
 
 这个插件以“自包含”方式分发：插件代码会复制到目标电脑的 DSH profile 内部，不依赖开发目录。安装脚本只复制运行时必需的文件，源码里的测试目录不会一起进去。
 
 ## 功能
 
-- **设置 → 模型目录刷新**：一张卡片四个页签 —— **日志 / NVIDIA / 刷新 / 用量**。拉取 OpenCode Go 订阅的模型列表，按需探活后通过 `configEditor` 写入 `llm-pi-ai` 的 `opencode-go` 路由（不直接改 `cordis.patch.yml`），HMR 就地生效。支持手动刷新（运行中可取消）、自动刷新（每天 / 每周指定星期 / 按间隔）。
+- **设置 → 模型目录刷新**：一张卡片五个页签 —— **OpenCode Go（日志） / Command Code / NVIDIA / 刷新 / 用量**。拉取 OpenCode Go 订阅的模型列表，按需探活后通过 `configEditor` 写入 `llm-pi-ai` 的 `opencode-go` 路由（不直接改 `cordis.patch.yml`），HMR 就地生效。支持手动刷新（运行中可取消）、自动刷新（每天 / 每周指定星期 / 按间隔）。
+- **「Command Code」页签**：探活 `commandcode` 路由的全部模型，把可用的写回 `llm-pi-ai`。它与 OpenCode Go **共用「立即刷新 / 取消刷新」和自动刷新计划**：一次刷新先跑 opencode-go 再跑 commandcode。模型表显示可用 / 不可用 / 不稳定 / 已排除、延迟与历史实测速度；同样是目录指纹 + 12 小时信任窗口 + 负缓存，目录不变时只探活新模型。
 - **「NVIDIA」页签**：一个 **一键探活** 按钮——探活全部模型、显示状态与延迟、把可用的写回 `llm-pi-ai` 的 `nvidia` 路由。NVIDIA 的 `/v1/models` 会继续列出已下线（410）与只有向量/检索端点（404）的模型，探活会把它们从对话目录里排除；新模型只写 id 与显示名，不猜上下文上限。表格按「先可用、再按延迟从快到慢」排序，「测速」列是该模型在真实对话里测出的解码速度加权均值（没有样本时显示「—」）。
-- **「用量」页签**：统计本机经 `opencode-go` 与 `nvidia` 两条路由发出的**真实对话**——路由卡、今日统计、时/天/周柱状图、按模型的 token 与实测速度。数据来自宿主对每次流式调用的包装，**这个页面不向上游发任何请求**，探活请求按构造不计入，所以没有合成数字。
-- **省流量的刷新策略**：opencode-go 按目录指纹复用上次结果；失败项有负缓存；目录没变化时跳过配置写入。手动刷新会强制全量探活。NVIDIA 段不缓存复用，按钮的含义就是「现在重测一遍」。
+- **「用量」页签**：统计本机经 `opencode-go`、`commandcode` 与 `nvidia` 三条路由发出的**真实对话**——路由卡、今日统计、时/天/周柱状图、按模型的 token 与实测速度。数据来自宿主对每次流式调用的包装，**这个页面不向上游发任何请求**，探活请求按构造不计入，所以没有合成数字。
+- **省流量的刷新策略**：opencode-go 与 commandcode 都按目录指纹复用上次结果；失败项有负缓存；目录没变化时跳过配置写入。手动刷新会强制全量探活。NVIDIA 段不缓存复用，按钮的含义就是「现在重测一遍」。
 - **实时刷新日志**：按增量拉取，显示拉取列表、探活结果、排除原因和写入结果。
 - **会话头注入**：为 open / opencode / opencode-go 的 LLM 流请求注入 `x-opencode-session`，保持提示缓存。默认 `uuid` 模式（不把 DSH 内部会话 id 发给 relay）。
-- **剩余额度显示**：左侧边栏底部有一张 `OpenCode` 卡片；「日志」页下方显示滚动 / 每周 / 每月三个窗口的剩余百分比和距下次重置的倒计时。侧栏入口开关在「刷新」页。
-- **设置持久化**：自动刷新规则、目录缓存和负缓存写入 `~/.dsh/opencodego-buddy-state.json`；NVIDIA 的探活结果与延迟写入 `~/.dsh/nvidia-buddy-state.json`；用量账本写入 `~/.dsh/opencodego-buddy-usage.json`，重启 DSH 后都不会丢。
+- **剩余额度显示**：左侧边栏底部有一张 `OpenCode` 卡片；「OpenCode Go」页下方显示滚动 / 每周 / 每月三个窗口的剩余百分比和距下次重置的倒计时。侧栏入口开关在「刷新」页。
+- **设置持久化**：自动刷新规则、目录缓存和负缓存写入 `~/.dsh/opencodego-buddy-state.json`；Command Code 的目录缓存与探活结果写入 `~/.dsh/commandcode-buddy-state.json`；NVIDIA 的探活结果与延迟写入 `~/.dsh/nvidia-buddy-state.json`；用量账本写入 `~/.dsh/opencodego-buddy-usage.json`，重启 DSH 后都不会丢。
 
 ## 前置条件
 
@@ -29,9 +30,18 @@
            apiKeyEnv: OPENCODE_GO_API_KEY
    ```
 
-   想用「NVIDIA」分段，还需在同一处配置 `nvidia` 路由（`apiKeyEnv: NVIDIA_API_KEY`，可省略 `baseURL`，默认 `https://integrate.api.nvidia.com/v1`）。没配置时该分段会显示「未找到 nvidia 路由」，不影响 opencode-go 那一半。
-3. 凭证 `OPENCODE_GO_API_KEY` / `NVIDIA_API_KEY` 需要在目标电脑上通过 DSH 的凭证机制单独配置一次。凭证出于安全考虑不会随插件包复制。
-4. 需要有效的 OpenCode Go / Go Plus 订阅；NVIDIA 分段需要可用的 NVIDIA API Key。
+   想用「NVIDIA」分段，还需在同一处配置 `nvidia` 路由（`apiKeyEnv: NVIDIA_API_KEY`，可省略 `baseURL`，默认 `https://integrate.api.nvidia.com/v1`）。想用「Command Code」分段，配置 `commandcode` 路由：
+
+   ```yaml
+          commandcode:
+            apiKeyEnv: COMMANDCODE_API_KEY
+            api: openai-completions
+            baseURL: https://api.commandcode.ai/provider/v1
+   ```
+
+   没配置的分段会显示对应的「未找到 … 路由」提示，不影响其它路由。
+3. 凭证 `OPENCODE_GO_API_KEY` / `COMMANDCODE_API_KEY` / `NVIDIA_API_KEY` 需要在目标电脑上通过 DSH 的凭证机制单独配置一次。凭证出于安全考虑不会随插件包复制。
+4. 需要有效的 OpenCode Go / Go Plus 订阅；Command Code 需要可用的 `COMMANDCODE_API_KEY`；NVIDIA 分段需要可用的 NVIDIA API Key。
 
 ## 方式一：自动安装（推荐，自包含）
 
@@ -81,15 +91,16 @@
 .\INSTALL-Windows.ps1 -Uninstall
 ```
 
-脚本会备份 `profile/package.json`、移除依赖与 bundle 条目、删除 `.profile-src/opencodego-buddy`，再执行一次 pnpm install。状态文件 `~/.dsh/opencodego-buddy-state.json` 默认保留，可手动删除。
+脚本会备份 `profile/package.json`、移除依赖与 bundle 条目、删除 `.profile-src/opencodego-buddy`，再执行一次 pnpm install。状态文件 `~/.dsh/opencodego-buddy-state.json`、`~/.dsh/commandcode-buddy-state.json` 与 `~/.dsh/nvidia-buddy-state.json` 默认保留，可手动删除。
 
 ## 验证清单
 
 - 设置左侧列表出现「模型目录刷新」。
-- 卡片顶部有 **日志 / NVIDIA / 刷新 / 用量** 四个页签；右上角的主操作跟随页签：「日志」页是「立即刷新 / 取消刷新」，「NVIDIA」页是「一键探活」，「刷新」与「用量」页没有主操作。
+- 卡片顶部有 **OpenCode Go（日志） / Command Code / NVIDIA / 刷新 / 用量** 五个页签；右上角的主操作跟随页签：「OpenCode Go」与「Command Code」页是「立即刷新 / 取消刷新」，「NVIDIA」页是「一键探活」，「刷新」与「用量」页没有主操作。
 - 左侧边栏底部（用户头像上方）出现 `OpenCode` 卡片。
-- 点击「立即刷新」，日志出现探活进度；刷新中按钮旁出现「取消刷新」，点击可中止本次刷新；完成后设置页左侧显示模型清单。
-- 切到「NVIDIA」：右上角变成「一键探活」（opencode-go 的「立即刷新 / 取消刷新」不再显示），下方是路由信息（端点、凭证状态）与模型表格。点「一键探活」应看到 410/404 的模型被标为「不可用」并写出原因。
+- 点击「立即刷新」，日志出现探活进度；先跑 OpenCode Go，再跑 Command Code（日志带 `[Command Code]` 前缀）；刷新中按钮旁出现「取消刷新」，点击可中止本次刷新（两条路由一起停）。完成后设置页左侧显示模型清单。
+- 切到「Command Code」：右上角仍是「立即刷新 / 取消刷新」，下方是该路由的模型表与计数；首次全量探活约 115 个模型、40–60 秒，之后目录不变时只探活新模型。
+- 切到「NVIDIA」：右上角变成「一键探活」（刷新按钮不再显示），下方是路由信息（端点、凭证状态）与模型表格。点「一键探活」应看到 410/404 的模型被标为「不可用」并写出原因。
 - 「写入目录」在可用清单与目录一致时是禁用的，这属于正常现象。
 - 「下次：…」跟随界面语言显示（英文界面不会出现中文时间）。
 - 若额度显示 `–`：检查 `OPENCODE_GO_API_KEY` 是否已配置，以及 DSH 是否在凭证配置后重启过。

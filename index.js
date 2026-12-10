@@ -22,11 +22,28 @@
  *
  * The browser never fetches the relay directly: the key stays host-side.
  */
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { CC_ROUTE, mountCommandCode } from './commandcode.js'
+import {
+  NEG_HARD_MS,
+  NEG_SOFT_MS,
+  STATE_MAX_BYTES,
+  STATE_MAX_USABLE_IDS,
+  classifyStatus,
+  fingerprintModels,
+  isNonEmpty,
+  modelSignature,
+  planCatalog,
+  sanitizeAdvertised,
+  sanitizeLastRun as sanitizeOgLastRun,
+  sanitizeModelStates as sanitizeOgModelStates,
+  sanitizeNegatives,
+  toModel,
+} from './catalog.js'
 import { METHODS } from './methods.js'
 import { mountNvidia, NV_ROUTE } from './nvidia.js'
 import { createUsageLedger } from './usage-ledger.js'
@@ -97,11 +114,6 @@ const PROBE_MAX_TOKENS = 8
 const PROBE_TOKEN_PARAMS = ['max_completion_tokens', 'max_tokens']
 /** A 400 matching this is a parameter/spelling complaint, not a model verdict. */
 const PARAM_REJECTION_RE = /max_completion_tokens|max_tokens|unsupported (?:parameter|value|field)|unrecognized|unknown (?:parameter|field|argument)|invalid (?:parameter|param|field|argument)/i
-/** Trust a fingerprint-matching catalog this long before re-probing everything. */
-const CATALOG_TRUST_MS = 12 * 60 * 60 * 1000
-/** Negative-cache lifetimes: model-level refusal vs. transient failure. */
-const NEG_HARD_MS = 24 * 60 * 60 * 1000
-const NEG_SOFT_MS = 10 * 60 * 1000
 
 const LOG_MAX = 400
 const UUID_CACHE_MAX = 500
@@ -139,8 +151,18 @@ function now() {
 
 const WEEKDAY_CN = { 1: '一', 2: '二', 3: '三', 4: '四', 5: '五', 6: '六', 7: '日' }
 
-function isNonEmpty(v) {
-  return typeof v === 'string' && v.trim().length > 0
+// Re-exported for `test/host-status-models.test.js`: the implementations moved
+// to `catalog.js` when the Command Code half started sharing them, and the
+// public surface of this module is what the tests pin.
+export {
+  classifyStatus,
+  fingerprintModels,
+  planCatalog,
+  toModel,
+  sanitizeAdvertised,
+  sanitizeNegatives,
+  sanitizeOgLastRun,
+  sanitizeOgModelStates,
 }
 
 /**
@@ -468,133 +490,12 @@ export function intervalDue(armedAt, intervalMin, nowMs = Date.now()) {
 }
 
 // ── catalog planning ──────────────────────────────────────────────────────
-
-/** Classify a probe HTTP status into ok / hard (model-level) / soft / auth. */
-export function classifyStatus(status) {
-  if (status >= 200 && status < 300) return 'ok'
-  if (status === 401) return 'auth'
-  if (status === 400 || status === 403 || status === 404 || status === 410 || status === 422) return 'hard'
-  // 0 (network), 408, 409, 425, 429, 5xx: retry later, do not drop the model.
-  return 'soft'
-}
-
-/** Stable fingerprint over the advertised catalog (ids + the fields we write). */
-export function fingerprintModels(models) {
-  const payload = models.map((m) => {
-    const inputs = Array.isArray(m?.modalities?.input) ? m.modalities.input : []
-    return [m?.id, m?.name ?? '', inputs.join('+'), m?.limit?.context ?? '', m?.limit?.output ?? ''].join('|')
-  }).join('\n')
-  return createHash('sha256').update(payload).digest('hex')
-}
-
-/**
- * Decide which advertised models need a probe.
- *
- * - `force`: probe everything (manual refresh), including long-term-blocked ids.
- * - fingerprint match + cache younger than `trustMs`: reuse known-usable ids
- *   and probe only ids the cache has never explained.
- * - otherwise: probe everything except ids with an active negative entry.
- *
- * Models carried over from the previous catalog are returned separately so a
- * transient failure never silently shrinks the catalog.
- */
-export function planCatalog({
-  advertisedIds = [],
-  negatives = {},
-  prevUsable = [],
-  force = false,
-  cacheAt = 0,
-  cacheFingerprint = '',
-  fingerprint = '',
-  now = Date.now(),
-  trustMs = CATALOG_TRUST_MS,
-} = {}) {
-  const all = []
-  const seen = new Set()
-  for (const id of advertisedIds) {
-    if (!isNonEmpty(id)) continue
-    const value = String(id)
-    if (seen.has(value)) continue
-    seen.add(value)
-    all.push(value)
-  }
-  const entryOf = (id) => (negatives && typeof negatives === 'object' ? negatives[id] : undefined)
-  const active = (id) => {
-    const entry = entryOf(id)
-    return !!entry && Number(entry.until) > now
-  }
-  const hardActive = (id) => {
-    const entry = entryOf(id)
-    return !!entry && entry.hard === true && Number(entry.until) > now
-  }
-  const previous = new Set(prevUsable.filter(isNonEmpty))
-  const trusted = !force
-    && cacheAt > 0
-    && fingerprint !== ''
-    && cacheFingerprint === fingerprint
-    && now - cacheAt < trustMs
-
-  const carry = all.filter((id) => previous.has(id) && !hardActive(id))
-  const probe = []
-  const skipped = []
-
-  for (const id of all) {
-    if (!force && hardActive(id)) {
-      skipped.push({ id, reason: '长期不可用（负缓存）' })
-      continue
-    }
-    if (!force && active(id)) {
-      skipped.push({ id, reason: '近期失败（负缓存）' })
-      continue
-    }
-    if (trusted && previous.has(id)) continue
-    probe.push(id)
-  }
-
-  return { probe, carry, skipped, trusted }
-}
-
-/** Build a model entry from one /models record. */
-export function toModel(m) {
-  const inputs = Array.isArray(m?.modalities?.input) ? m.modalities.input : []
-  const input = ['text']
-  if (inputs.some((v) => String(v).startsWith('image'))) input.push('image')
-  const context = m?.limit?.context
-  const output = m?.limit?.output
-  const rawName = m?.name
-  const model = {
-    id: typeof m?.id === 'string' ? m.id : String(m?.id ?? ''),
-    name: typeof rawName === 'string' && rawName.trim() ? rawName : String(m?.id ?? ''),
-    input,
-  }
-  // llm-pi-ai refuses a capacity that is present but not a positive integer,
-  // and falls back to the route default when the key is absent — so an
-  // unpublished limit must be omitted rather than written as null.
-  if (Number.isInteger(context) && context > 0) model.contextWindow = context
-  if (Number.isInteger(output) && output > 0) model.maxTokens = output
-  return model
-}
-
-function modelSignature(list) {
-  return (Array.isArray(list) ? list : []).map((m) => {
-    if (typeof m === 'string') return `s:${m}`
-    if (!m || typeof m !== 'object') return ''
-    return [
-      m.id,
-      m.name ?? '',
-      Array.isArray(m.input) ? m.input.join('+') : '',
-      m.contextWindow ?? '',
-      m.maxTokens ?? '',
-    ].join('|')
-  }).join('\n')
-}
+// The route-independent half of this vocabulary lives in `catalog.js` now,
+// because the Command Code probe uses exactly the same classification, trust
+// window, negative cache and model-shape rules. The functions are re-exported
+// above so this module's documented surface did not change.
 
 // ── persisted state ───────────────────────────────────────────────────────
-
-/** Upper bounds for state read back from disk: a corrupt or foreign file must not grow unbounded. */
-const STATE_MAX_BYTES = 1_000_000
-const STATE_MAX_NEGATIVES = 200
-const STATE_MAX_USABLE_IDS = 500
 
 function readPersistedState() {
   try {
@@ -611,77 +512,8 @@ function readPersistedState() {
   }
 }
 
-export function sanitizeNegatives(input, nowMs = Date.now()) {
-  const out = {}
-  if (!input || typeof input !== 'object') return out
-  let kept = 0
-  for (const [id, value] of Object.entries(input)) {
-    if (kept >= STATE_MAX_NEGATIVES) break
-    if (!isNonEmpty(id) || !value || typeof value !== 'object') continue
-    const until = Number(value.until)
-    if (!Number.isFinite(until) || until <= nowMs) continue
-    out[id] = {
-      hard: value.hard === true,
-      until,
-      status: Number(value.status) || 0,
-      reason: typeof value.reason === 'string' ? value.reason.slice(0, 160) : '',
-    }
-    kept += 1
-  }
-  return out
-}
-
 function pruneNegatives(input, nowMs = Date.now()) {
   return sanitizeNegatives(input, nowMs)
-}
-
-const OG_MODEL_KIND = new Set(['ok', 'dead', 'slow', 'carried', 'excluded'])
-
-export function sanitizeOgModelStates(input) {
-  const out = {}
-  if (!input || typeof input !== 'object') return out
-  for (const [id, value] of Object.entries(input)) {
-    if (!isNonEmpty(id) || !value || typeof value !== 'object') continue
-    const kind = OG_MODEL_KIND.has(value.kind) ? value.kind : 'slow'
-    out[id] = {
-      kind,
-      status: Number(value.status) || 0,
-      note: typeof value.note === 'string' ? value.note.slice(0, 160) : '',
-      ms: Number.isFinite(Number(value.ms)) && Number(value.ms) >= 0 ? Number(value.ms) : 0,
-      at: Number(value.at) > 0 ? Number(value.at) : 0,
-    }
-  }
-  return out
-}
-
-export function sanitizeOgLastRun(input) {
-  if (!input || typeof input !== 'object') return null
-  const at = typeof input.at === 'string' ? input.at : ''
-  if (!at) return null
-  return {
-    at,
-    elapsedMs: Number.isFinite(Number(input.elapsedMs)) ? Number(input.elapsedMs) : 0,
-    ok: input.ok !== false,
-    error: typeof input.error === 'string' ? input.error : '',
-    total: Number.isFinite(Number(input.total)) ? Number(input.total) : 0,
-    usable: Number.isFinite(Number(input.usable)) ? Number(input.usable) : 0,
-    probed: Number.isFinite(Number(input.probed)) ? Number(input.probed) : 0,
-  }
-}
-
-export function sanitizeAdvertised(input) {
-  if (!Array.isArray(input)) return []
-  const out = []
-  const seen = new Set()
-  for (const item of input) {
-    const id = typeof item === 'string' ? item : (item && isNonEmpty(item.id) ? String(item.id) : '')
-    if (!id || seen.has(id)) continue
-    seen.add(id)
-    const name = item && typeof item === 'object' && isNonEmpty(item.name) ? String(item.name) : id
-    out.push({ id, name })
-    if (out.length >= 500) break
-  }
-  return out
 }
 
 export function apply(ctx) {
@@ -708,6 +540,14 @@ export function apply(ctx) {
   /** Timestamp of the last failed state write, 0 when healthy. Never sticky. */
   let persistBrokenAt = 0
   let disposed = false
+  /**
+   * Command Code probe service, mounted below. Declared before the service
+   * object because `status()`/`refresh()`/`abort()` close over it; the null
+   * default covers a mount failure without making those methods throw.
+   */
+  let cc = null
+  /** Why the Command Code half failed to mount; surfaced as its routeError. */
+  let ccMountError = ''
 
   let schedule = sanitizeSchedule(persisted?.schedule)
   // Sidebar entry toggle (like other plugins' "侧边栏入口"): when off, the
@@ -821,13 +661,21 @@ export function apply(ctx) {
     if (logs.length > LOG_MAX) logs = logs.slice(-LOG_MAX)
   }
 
-  async function resolveKey() {
+  async function resolveKey(ref = 'OPENCODE_GO_API_KEY') {
     if (credentials && typeof credentials.resolve === 'function') {
-      const hit = await credentials.resolve('OPENCODE_GO_API_KEY')
+      const hit = await credentials.resolve(ref)
       const value = hit && (hit.value ?? hit)
       if (isNonEmpty(value)) return value.trim()
     }
-    throw new Error('未找到 OPENCODE_GO_API_KEY 凭证')
+    throw new Error(`未找到 ${ref} 凭证`)
+  }
+
+  /** Configured model ids of one route, in their configured order. */
+  function routeModelIds(route) {
+    return (Array.isArray(route?.models) ? route.models : [])
+      .map((m) => (typeof m === 'string' ? m : m && m.id))
+      .filter(isNonEmpty)
+      .map(String)
   }
 
   // Subscription usage snapshot, cached host-side so the sidebar card cannot
@@ -1010,7 +858,7 @@ export function apply(ctx) {
     return { ...result, kind: 'soft', note: `${result.note}（参数不被接受，稍后重试）` }
   }
 
-  async function runRefresh(trigger, options = {}) {
+  async function runOgRefresh(trigger, options = {}) {
     const force = options.force === true
     if (running) {
       pushLog('warn', '已有刷新任务在运行，忽略本次触发')
@@ -1023,8 +871,13 @@ export function apply(ctx) {
     pushLog('info', `刷新开始（${trigger}${force ? '，强制全量' : ''}）`)
 
     try {
-      const key = await resolveKey()
-      pushLog('info', '已读取 OPENCODE_GO_API_KEY')
+      const { route: configuredRoute } = findRouteEntry()
+      const credential = isNonEmpty(configuredRoute.apiKeyEnv)
+        ? String(configuredRoute.apiKeyEnv)
+        : 'OPENCODE_GO_API_KEY'
+      const configuredIds = routeModelIds(configuredRoute)
+      const key = await resolveKey(credential)
+      pushLog('info', `已读取 ${credential}`)
 
       const res = await relay.fetch(`${BASE}/models`, {
         headers: {
@@ -1126,15 +979,21 @@ export function apply(ctx) {
       const results = []
       let cursor = 0
       let done = 0
+      /** A 401 is a credential fault: stop probing, store no false verdicts. */
+      let authFailed = false
       const workers = Math.min(PROBE_CONCURRENCY, Math.max(1, total))
       await Promise.all(Array.from({ length: workers }, async () => {
         for (;;) {
-          if (abortController.signal.aborted) return
+          if (abortController.signal.aborted || authFailed) return
           const index = cursor
           cursor += 1
           if (index >= queue.length) return
           const id = queue[index]
           const r = await probe(key, session, id, timeoutSignal(PROBE_TIMEOUT_MS, abortController.signal))
+          if (r.status === 401) {
+            authFailed = true
+            return
+          }
           results.push(r)
           const probeKind = r.kind === 'ok' ? 'ok' : r.kind === 'hard' ? 'dead' : 'slow'
           ogModelStates[r.id] = { kind: probeKind, status: r.status || 0, note: r.note || '', ms: Number(r.ms) || 0, at: Date.now() }
@@ -1153,13 +1012,23 @@ export function apply(ctx) {
       }))
 
       if (abortController.signal.aborted) throw new Error('刷新已取消')
-      if (results.some((r) => r.status === 401)) {
+      if (authFailed) {
         throw new Error('鉴权失败（HTTP 401），本次结果未写入，原有目录保持不变')
       }
 
       const completedAt = Date.now()
       const nextNegatives = { ...negatives }
       const usable = new Set(plan.carry)
+      // Seed the route's configured ids before folding in the verdicts: a model
+      // that was already in the catalog must survive a transient failure even
+      // on the first run after install (no usable cache yet). A hard negative
+      // still wins, so a model known to be refused is not resurrected.
+      for (const id of ids) {
+        if (!configuredIds.includes(id)) continue
+        const neg = negatives[id]
+        if (neg && neg.hard === true && Number(neg.until) > completedAt) continue
+        usable.add(id)
+      }
       for (const r of results) {
         if (r.kind === 'ok') {
           usable.add(r.id)
@@ -1209,8 +1078,20 @@ export function apply(ctx) {
       }
 
       const byId = new Map(advertised.map((m) => [String(m.id), m]))
+      const existingById = new Map()
+      for (const item of existingModels) {
+        const id = typeof item === 'string' ? item : item && item.id
+        if (isNonEmpty(id)) existingById.set(String(id), item)
+      }
       const models = usableIds
-        .map((id) => toModel(byId.get(id)))
+        .map((id) => {
+          const prev = existingById.get(id)
+          // An entry that is already configured is the only trustworthy source
+          // of hand-tuned capacities and compat flags; rebuilding it from
+          // `/models` silently dropped them (the README promised otherwise).
+          if (prev && typeof prev === 'object') return { ...prev, id }
+          return toModel(byId.get(id))
+        })
         .filter((m) => isNonEmpty(m.id))
       if (models.length === 0) throw new Error('没有可用模型，拒绝写入空目录')
 
@@ -1306,6 +1187,33 @@ export function apply(ctx) {
       activeAbort = null
       schedulePersist()
     }
+  }
+
+  /**
+   * One refresh covers both subscription routes.
+   *
+   * The schedule, the header button, the list-only switch and the cancel
+   * button are shared, so "refresh" must not mean "opencode-go only". The
+   * Command Code pass runs after the opencode-go one and reports through the
+   * same log; a failure on either side is named, never silently swallowed. An
+   * explicit cancel skips the second pass, because the user asked for the
+   * whole refresh to stop.
+   */
+  async function runRefresh(trigger, options = {}) {
+    const result = await runOgRefresh(trigger, options)
+    const cancelled = !result || result.error === '刷新已取消'
+    if (cc && !cancelled && !disposed) {
+      try {
+        await cc.run({
+          trigger,
+          force: options.force === true,
+          listOnly: schedule.listOnly === true,
+        })
+      } catch (error) {
+        pushLog('warn', `Command Code 刷新失败：${error?.message ?? error}`)
+      }
+    }
+    return result
   }
 
   /** Remember an entry in an insertion-ordered Map, evicting the oldest. */
@@ -1408,7 +1316,7 @@ export function apply(ctx) {
   // over the relay's own fetch — so the ledger holds conversation traffic and
   // nothing synthetic.
   const usageLedger = createUsageLedger({ file: USAGE_FILE })
-  const watchedRoutes = new Set([ROUTE, NV_ROUTE])
+  const watchedRoutes = new Set([ROUTE, CC_ROUTE, NV_ROUTE])
   /** One-shot flag so an unrecordable response shape is reported, not spammed. */
   let unrecordableFormLogged = false
 
@@ -1615,7 +1523,8 @@ export function apply(ctx) {
   const service = {
     /** Start a refresh in the background; poll status() for progress. */
     refresh(force) {
-      if (running) return { started: false, reason: 'running', at: now() }
+      const ccBusy = cc && typeof cc.status === 'function' && cc.status().running === true
+      if (running || ccBusy) return { started: false, reason: 'running', at: now() }
       void runRefresh('手动', { force: force === true })
       return { started: true, at: now() }
     },
@@ -1627,9 +1536,23 @@ export function apply(ctx) {
       const sameEpoch = epochNum === logEpoch
       const list = sameEpoch ? logs.filter((entry) => entry.seq > cursorNum) : logs.slice()
       const modelList = buildModelList()
+      // The Command Code pass runs after the opencode-go pass, so its own
+      // `running` flag is what keeps the header button honest in that window.
+      const ccSnapshot = cc && typeof cc.status === 'function' ? cc.status() : null
+      const ccRunning = !!(ccSnapshot && ccSnapshot.running)
+      const busy = running || ccRunning
+      const shownProgress = progress
+        ? { ...progress }
+        : ccRunning && ccSnapshot.progress
+          ? {
+              phase: ccSnapshot.progress.phase || 'probing',
+              done: Number(ccSnapshot.progress.done) || 0,
+              total: Number(ccSnapshot.progress.total) || 0,
+            }
+          : null
       return {
-        running,
-        progress: progress ? { ...progress } : null,
+        running: busy,
+        progress: shownProgress,
         logs: list,
         logSeq,
         logEpoch,
@@ -1639,6 +1562,22 @@ export function apply(ctx) {
         models: modelList.models,
         counts: modelList.counts,
         routeError: modelList.routeError,
+        // One poll source for both subscription routes: the Command Code tab
+        // renders from this snapshot, so it needs no Remote namespace (and no
+        // fifth poller) of its own. A failed mount still answers with a
+        // snapshot whose routeError names the problem, so the tab can say so
+        // instead of suggesting a refresh that cannot work.
+        commandcode: ccSnapshot || (ccMountError
+          ? {
+              running: false,
+              progress: null,
+              models: [],
+              counts: { total: 0, ok: 0, dead: 0, slow: 0, excluded: 0, inConfig: 0 },
+              lastRun: null,
+              route: null,
+              routeError: ccMountError,
+            }
+          : null),
         schedule: { ...schedule, nextFire: nextFireInfo(schedule, armedAt, Date.now(), lastFiredKey) },
         prefs: { sidebar: sidebarEnabled },
         session: {
@@ -1654,17 +1593,23 @@ export function apply(ctx) {
       }
     },
 
-    /** Cancel the running refresh, if any. */
+    /** Cancel the running refresh, whichever route is currently passing. */
     abort() {
-      if (!running || !activeAbort) return { aborted: false, at: now() }
-      try {
-        activeAbort.abort()
-      } catch {
-        // Already settled; the run's own finally block clears the state.
-        return { aborted: false, at: now() }
+      let aborted = false
+      if (running && activeAbort) {
+        try {
+          activeAbort.abort()
+          aborted = true
+          pushLog('warn', '收到取消请求，正在中止刷新…')
+        } catch {
+          // Already settled; the run's own finally block clears the state.
+        }
       }
-      pushLog('warn', '收到取消请求，正在中止刷新…')
-      return { aborted: true, at: now() }
+      if (cc && typeof cc.abort === 'function') {
+        const result = cc.abort()
+        if (result && result.aborted) aborted = true
+      }
+      return { aborted, at: now() }
     },
 
     /** Update the auto-refresh schedule. Returns the normalized value. */
@@ -1780,9 +1725,29 @@ export function apply(ctx) {
     pushLog('warn', `NVIDIA 探活面板未挂载：${error?.message ?? error}`)
   }
 
+  // ── Command Code probe half (same service, no second Remote namespace) ──
+  // Command Code is a second subscription route with the same maintenance
+  // story as opencode-go, so it rides this card's status poll, refresh button
+  // and auto-refresh schedule instead of growing a page of its own remote API.
+  // Its state file is separate, so a bad catalog on one route cannot poison
+  // the other's cache.
+  try {
+    cc = mountCommandCode(ctx, {
+      relay,
+      version: PKG_VERSION,
+      log: (level, message) => pushLog(level, `[Command Code] ${message}`),
+    })
+    if (typeof cc?.dispose === 'function') ctx.effect(() => () => cc.dispose())
+  } catch (error) {
+    cc = null
+    ccMountError = `Command Code 探活未挂载：${error?.message ?? error}`
+    pushLog('warn', ccMountError)
+  }
+
   // Schedule check every 30 seconds, using the timer service when present.
   const tick = () => {
-    if (!schedule.enabled || running) return
+    const ccBusy = cc && typeof cc.status === 'function' && cc.status().running === true
+    if (!schedule.enabled || running || ccBusy) return
     // A successful refresh less than two minutes ago already satisfies any
     // schedule slot; do not immediately run a second one.
     if (lastResult && lastResult.ok) {

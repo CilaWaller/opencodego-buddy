@@ -74,7 +74,7 @@ function psArray(name) {
 }
 const copied = psArray('files')
 const required = psArray('required')
-for (const source of ['index.js', 'nvidia.js', 'typert.host.js', 'client.js', 'usage-ledger.js']) {
+for (const source of ['index.js', 'catalog.js', 'commandcode.js', 'nvidia.js', 'typert.host.js', 'client.js', 'usage-ledger.js']) {
   const body = fs.readFileSync(path.join(root, source), 'utf8').replace(/^\uFEFF/, '')
   const imports = [...body.matchAll(/from\s+'\.\/([^']+)'/g)].map((m) => m[1])
   for (const imported of imports) {

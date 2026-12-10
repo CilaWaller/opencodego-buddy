@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.15.0
+
+### Command Code：与 OpenCode Go 同一套刷新
+
+- 新增 `commandcode.js`：探活 `commandcode` 路由（默认 `https://api.commandcode.ai/provider/v1`，凭证 `COMMANDCODE_API_KEY`），把真正能对话的模型写回 `llm-pi-ai`。`/models` 只能说明「这个账号能看到什么」——Claude 系只支持 `/messages`、部分型号不在当前套餐池里，都会在 Chat Completions 上以 400/403 暴露，所以目录必须靠实际请求筛。
+- **与 OpenCode Go 共用按钮与计划**：「立即刷新」「取消刷新」和自动刷新一次覆盖两条订阅路由；取消会同时中止两边。刷新页新增一行说明，避免误以为 NVIDIA 也在这条计划里。
+- 复用目录指纹 / 12 小时信任窗口 / 负缓存：目录不变时只探活新模型；终态失败（400/403/404/410/422）进 24 小时负缓存；瞬态失败（429/5xx/超时）保留原模型，不会因一次抖动被删。
+- 新增 `catalog.js`：把状态分类、目录指纹、探活规划、写入形状等与路由无关的逻辑从 `index.js` 抽出，两条订阅路由共用一份规则；`index.js` 继续导出原函数名，既有测试契约不变。
+- 新增「Command Code」页签（位于「OpenCode Go」之后）：模型 / 状态 / 延迟 / 测速四列、可用/不可用/不稳定/已排除计数、最近一次结果与新增/移除清单。它不新增 Remote 命名空间，也不新增轮询器——状态随 `ogrefresh.status()` 一起返回。
+- 状态文件 `~/.dsh/commandcode-buddy-state.json`（`COMMANDCODE_BUDDY_STATE` 可覆盖），与 opencode-go 的状态文件分开，单边目录损坏不会污染另一边。
+- 用量账本开始记录 `commandcode` 路由；用量页的路由卡与按模型表覆盖三条路由。
+- 安装脚本的 `$required` / `$files`、`package.json` 的 `files`、`pack.cjs` / `verify.cjs` 的导入集合同步加入 `catalog.js` 与 `commandcode.js`；既有的安装清单静态守卫已扩展同步。
+- 目录指纹与模型写入形状现在也识别 `/models` 的 `context_length`（Command Code 用它公布上下文）；opencode-go 若哪天也带这个字段，会多拿到一个真实的 `contextWindow`，首次指纹变化会触发一次全量复探。
+- 两条订阅路由的写回都保留已配置条目的 hand-tuned 字段（`maxTokens`、`compat` 等），不再用 `/models` 的裸记录重建。
+- 测试 158 项全绿，页签顺序/数量、五页渲染冒烟、三条路由的用量断言、两边 401 不写假状态、无状态首跑保留已配置模型，以及安装清单断言已同步。
+
 ## 1.14.0
 
 - 首页「日志」改为 OpenCode Go 模型列表页（类似 NVIDIA 页）：展示上游模型目录与每个模型的探活状态/延迟/说明，支持刷新时自动发现并加入新模型；NVIDIA 页不再显示可用数量徽标。

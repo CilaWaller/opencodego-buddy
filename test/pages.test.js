@@ -7,22 +7,31 @@ const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 
 // ── tab structure ────────────────────────────────────────────────────────
 
-test('pages: four tabs, in the order of use', () => {
-  const ids = [...client.matchAll(/\{ id: '(\w+)', label: T\.(\w+)(?:, badge: \w+)? \}/g)].map((m) => m[1])
-  assert.deepEqual(ids, ['log', 'nvidia', 'refresh', 'usage'])
-  // NVIDIA no longer carries a count badge.
-  assert.match(client, /\{ id: 'nvidia', label: T\.tabNvidia \}/)
-  assert.doesNotMatch(client, /\{ id: 'nvidia', label: T\.tabNvidia, badge:/)
-  assert.doesNotMatch(client, /\{ id: 'log', label: T\.tabLog, badge:/)
+test('pages: five tabs, in the order of use', () => {
+  // Scope the sweep to the tabItems array: matching `{ id, label }` anywhere
+  // in a 2600-line client also catches chart/menu objects and would report a
+  // phantom sixth tab the day one is added.
+  const start = client.indexOf('const tabItems = [')
+  assert.ok(start > 0, 'the tab array exists')
+  const block = client.slice(start, client.indexOf(']', start))
+  const items = [...block.matchAll(/\{ id: '(\w+)', label: T\.(\w+)(?:, badge: [^}]+)? \}/g)]
+  assert.deepEqual(items.map((m) => m[1]), ['log', 'commandcode', 'nvidia', 'refresh', 'usage'])
+  assert.deepEqual(items.map((m) => m[2]),
+    ['tabLog', 'tabCommandcode', 'tabNvidia', 'tabRefresh', 'tabUsage'])
+  // Command Code carries the last usable count; the log/NVIDIA tabs do not.
+  assert.match(block, /\{ id: 'commandcode', label: T\.tabCommandcode, badge:/)
+  assert.doesNotMatch(block, /\{ id: 'log', label: T\.tabLog, badge:/)
+  assert.doesNotMatch(block, /\{ id: 'nvidia', label: T\.tabNvidia, badge:/)
 })
 
 test('pages: the log page opens first', () => {
   assert.match(client, /useState\('log'\)/)
 })
 
-test('pages: no tab ids survive from the old five-tab layout', () => {
-  assert.deepEqual([...client.matchAll(/\{ id: '(\w+)', label:/g)].map((m) => m[1]),
-    ['log', 'nvidia', 'refresh', 'usage'])
+test('pages: the Command Code panel is the only new panel branch', () => {
+  const branches = [...client.matchAll(/tab === 'commandcode' \? ccPage : null/g)]
+  assert.equal(branches.length, 1, 'the page is mounted once')
+  assert.doesNotMatch(client, /tab === 'quota'|tab === 'settings'/, 'no stale tab ids came back')
 })
 
 // ── what each page carries ───────────────────────────────────────────────
@@ -76,10 +85,11 @@ test('nvidia page: the rate column reads as history, not as this run', () => {
   assert.match(client, /History, not this run/)
 })
 
-test('usage page: both routes are named before any number', () => {
+test('usage page: all three routes are named before any number', () => {
   assert.match(client, /T\.usageRouteOg/)
+  assert.match(client, /T\.usageRouteCc/)
   assert.match(client, /T\.usageRouteNv/)
-  assert.match(client, /const routeCards = \[ROUTE_OG, NV_ROUTE\]\.map/)
+  assert.match(client, /const routeCards = \[ROUTE_OG, CC_ROUTE, NV_ROUTE\]\.map/)
 })
 
 test('usage page: the ledger method is the only data source', () => {
@@ -211,7 +221,7 @@ test('pages: the probe button sits in the card header, next to where refresh liv
 test('pages: the schedule page carries no route buttons', () => {
   // A schedule page sets a rule; it starts nothing. Refresh/cancel there
   // would act on a route the reader is not looking at.
-  assert.match(client, /const showActions = tab === 'log'/)
+  assert.match(client, /const showActions = tab === 'log' \|\| onCommandcode/)
   assert.doesNotMatch(client, /tab === 'log' \|\| tab === 'refresh'/)
   // The status line still follows the tab, which is what the header says.
   assert.match(client, /const onNvidia = tab === 'nvidia'/)

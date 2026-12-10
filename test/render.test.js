@@ -147,6 +147,24 @@ function remoteStubs() {
           at: new Date().toISOString(), ok: true, count: 3, elapsedMs: 812,
           added: ['nvidia/model-a'], removed: ['nvidia/model-b'],
         },
+        // Command Code rides the same status call: one poll feeds both model
+        // pages, so the mock has to carry both or the new tab renders empty.
+        commandcode: {
+          running: false,
+          progress: null,
+          route: { baseURL: 'https://api.commandcode.ai/provider/v1', apiKeyEnv: 'COMMANDCODE_API_KEY', modelCount: 2 },
+          routeError: null,
+          lastRun: {
+            at: new Date().toISOString(), ok: true, elapsedMs: 2_200, total: 3, usable: 2,
+            probed: 3, count: 2, added: ['deepseek/deepseek-v4.1-flash'], removed: [], changed: true,
+          },
+          counts: { total: 3, ok: 2, dead: 1, slow: 0, excluded: 0, inConfig: 2 },
+          models: [
+            { id: 'deepseek/deepseek-v4.1-flash', kind: 'ok', ms: 880, status: 200, inConfig: true, note: '' },
+            { id: 'z-ai/glm-5.3-flash', kind: 'ok', ms: 1_200, status: 200, inConfig: true, note: '' },
+            { id: 'claude-sonnet-5-5', kind: 'dead', ms: 90, status: 400, inConfig: false, note: '400: /messages only' },
+          ],
+        },
         schedule: {
           enabled: true, mode: 'daily', weekdays: [1], time: '09:00', intervalMin: 60,
           nextFire: { kind: 'daily', at: new Date(Date.now() + 3600_000).toISOString() },
@@ -256,7 +274,7 @@ async function loadClient() {
   return { api: factory, sandbox }
 }
 
-test('render: all four pages mount and render content without throwing', async () => {
+test('render: all five pages mount and render content without throwing', async () => {
   const runtime = createRuntime()
   const { api } = await loadClient()
   const remotes = remoteStubs()
@@ -296,11 +314,12 @@ test('render: all four pages mount and render content without throwing', async (
     // The first page is the OpenCode Go model list (auto-discovered), with the
     // balance below and the refresh log collapsed inside it.
     ['OpenCode Go', ['可用', '订阅余额', '刷新日志', '滚动', '42']],
+    ['Command Code', ['可用', '未写入', 'deepseek/deepseek-v4.1-flash']],
     ['NVIDIA', ['一键探活', '测速', '不可用']],
     // The next-fire moved from a trailing hint to a first-class row: its
     // label is the title now, and the schedule hint fills it when disabled.
     ['刷新', ['自动刷新', '侧栏入口', '下次自动刷新']],
-    ['用量', ['按路由', '按模型', 'OpenCode Go', 'NVIDIA', '52', '逐小时', '时', '天', '周']],
+    ['用量', ['按路由', '按模型', 'OpenCode Go', 'Command Code', 'NVIDIA', '52', '逐小时', '时', '天', '周']],
   ]
   const seen = {}
   for (const [label, fragments] of expected) {
