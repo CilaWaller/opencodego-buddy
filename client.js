@@ -198,7 +198,7 @@ window.__ModuleLoader__.load({
       ccFiveHour: '5 小时',
       ccCreditUnit: '额度',
       ccPlan: (name) => `套餐 ${name}`,
-      ccMonthlyUsed: (used, cap) => `已用 ${used} / ${cap}`,
+      ccMonthlyLeft: '剩余',
       ccWindowExceeded: '已用满',
       save: '保存',
       saveHint: '按勾选写回模型目录；取消勾选的模型不再写入目录',
@@ -387,7 +387,7 @@ window.__ModuleLoader__.load({
       ccFiveHour: '5 hours',
       ccCreditUnit: 'credits',
       ccPlan: (name) => `Plan ${name}`,
-      ccMonthlyUsed: (used, cap) => `used ${used} / ${cap}`,
+      ccMonthlyLeft: 'Remaining',
       ccWindowExceeded: 'exhausted',
       save: 'Save',
       saveHint: 'Write the checked models back; unchecked ones leave the catalog',
@@ -1309,13 +1309,12 @@ window.__ModuleLoader__.load({
       const bal = quota.balance
       if (bal && Number.isFinite(bal.monthly)) {
         const cap = plan && Number.isFinite(plan.monthlyCredits) ? plan.monthlyCredits : null
-        const used = cap != null ? Math.max(0, cap - bal.monthly) : null
         const pct = cap != null && cap > 0 ? Math.max(0, Math.min(100, (bal.monthly / cap) * 100)) : null
         const reset = quotaUntil(plan && plan.currentPeriodEnd)
         cards.push(h('div', { key: 'balance', className: 'ogr-entry', 'data-tone': quotaTone(pct) },
           h('div', { className: 'ogr-balanceRow' },
-            h('span', { className: 'ogr-balance' }, fmtCredits(bal.monthly)),
-            h('span', { className: 'ogr-balanceUnit' }, T.ccCreditUnit),
+            h('span', { className: 'ogr-balance' }, pct === null ? '–' : Math.round(pct)),
+            h('span', { className: 'ogr-balanceUnit' }, '%'),
             h('span', { className: 'ogr-label', style: { marginLeft: 'auto' } }, T.ccBalance),
             h('span', { className: 'ogr-meta' }, plan ? T.ccPlan(plan.name) : ''),
           ),
@@ -1323,7 +1322,9 @@ window.__ModuleLoader__.load({
             h('span', { className: 'ogr-barFill', style: { width: pct === null ? '0%' : `${pct}%` } }),
           ),
           h('div', { className: 'ogr-creditRow' },
-            h('span', null, used != null && cap != null ? T.ccMonthlyUsed(fmtCredits(used), cap) : (reset || T.noDataShort)),
+            h('span', null, cap != null
+              ? `${T.ccMonthlyLeft} ${fmtCredits(bal.monthly)} / ${cap}`
+              : `${T.ccMonthlyLeft} ${fmtCredits(bal.monthly)} ${T.ccCreditUnit}`),
             h('span', null, reset || ''),
           ),
         ))
