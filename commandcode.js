@@ -899,11 +899,12 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
     const key = await resolveKey(credentialName(findRouteEntry().route))
     const origin = quotaOrigin()
 
-    // whoami and credits in parallel (credits carries the core data); the
-    // subscription lookup needs whoami's orgId, so it goes second.
-    const [whoamiHit, creditsHit] = await Promise.allSettled([
+    // whoami, credits and the usage summary run in parallel (none depends on
+    // another); the subscription lookup needs whoami's orgId, so it goes second.
+    const [whoamiHit, creditsHit, summaryHit] = await Promise.allSettled([
       fetchQuotaJson(origin, '/alpha/whoami', key),
       fetchQuotaJson(origin, '/alpha/billing/credits', key),
+      fetchQuotaJson(origin, '/alpha/usage/summary', key),
     ])
     // A rejected key shows up at whoami/credits as 401: say so, plainly.
     for (const hit of [whoamiHit, creditsHit]) {
@@ -939,6 +940,23 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
     const subBody = qRecord(sub?.data) ? sub.data
       : qRecord(sub?.subscription) ? sub.subscription : null
 
+    // Billing-period aggregates: requests, tokens, credits spent. The API
+    // offers no per-request logs, so this aggregate is all there is.
+    const us = summaryHit.status === 'fulfilled' ? summaryHit.value : null
+    const usageBody = qRecord(us?.data) ? us.data : qRecord(us) ? us : null
+    const usage = usageBody
+      ? {
+        totalCount: qNum(usageBody.totalCount) ?? 0,
+        successRate: qNum(usageBody.successRate),
+        completedCount: qNum(usageBody.completedCount),
+        failedCount: qNum(usageBody.failedCount),
+        totalTokensIn: qNum(usageBody.totalTokensIn) ?? 0,
+        totalTokensOut: qNum(usageBody.totalTokensOut) ?? 0,
+        totalCredits: qNum(usageBody.totalCredits) ?? 0,
+        periodBasis: qStr(usageBody.periodBasis) ?? '',
+      }
+      : null
+
     const balance = creditsBody
       ? {
         monthly: qNum(creditsBody.monthlyCredits) ?? qNum(creditsBody.monthly_credits),
@@ -970,6 +988,7 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
     if (whoamiHit.status === 'rejected') failures.push(`whoami: ${whoamiHit.reason?.message}`)
     if (creditsHit.status === 'rejected') failures.push(`billing/credits: ${creditsHit.reason?.message}`)
     if (subHit.status === 'rejected') failures.push(`billing/subscriptions: ${subHit.reason?.message}`)
+    if (summaryHit.status === 'rejected') failures.push(`usage/summary: ${summaryHit.reason?.message}`)
 
     if (!balance && !windows && !plan) {
       throw new Error(`订阅余额不可用：${failures.join('；') || '上游无数据'}`)
@@ -982,6 +1001,7 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
       balance,
       windows,
       plan,
+      usage,
     }
   }
 
@@ -1003,6 +1023,7 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
           balance: null,
           windows: null,
           plan: null,
+          usage: null,
         }
       } finally {
         quotaAt = Date.now()

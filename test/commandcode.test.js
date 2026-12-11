@@ -706,6 +706,14 @@ function alphaRelay() {
           },
         })
       }
+      if (target.endsWith('/alpha/usage/summary')) {
+        return okJson({
+          data: {
+            totalCount: 128, successRate: 0.98, completedCount: 125, failedCount: 3,
+            totalTokensIn: 44_000, totalTokensOut: 9_500, totalCredits: 12.5, periodBasis: 'billing',
+          },
+        })
+      }
       throw new Error(`unexpected URL ${target}`)
     },
   }
@@ -739,6 +747,8 @@ test('commandcode: quota rides status() from the /alpha endpoints', async () => 
     assert.equal(snap.plan.monthlyCredits, 30)
     assert.ok(snap.windows.fiveHour && snap.windows.fiveHour.cap === 10)
     assert.ok(snap.windows.weekly && snap.windows.weekly.cap === 100)
+    assert.equal(snap.usage.totalCount, 128, 'the billing-period summary rides along')
+    assert.equal(snap.usage.totalCredits, 12.5)
     assert.ok(/^\d{4}-\d{2}-\d{2}T/.test(snap.windows.fiveHour.resetAt),
       'epoch reset times reach the client as ISO strings')
     assert.match(relay.calls[0], /\/alpha\/whoami$/)

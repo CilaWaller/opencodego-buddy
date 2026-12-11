@@ -211,6 +211,8 @@ window.__ModuleLoader__.load({
       infoEndpoint: '端点',
       infoModels: '目录模型',
       infoReadAt: '读取于',
+      summaryRequests: '账期内请求',
+      summaryCredits: '消耗 credits',
       ccLogEmpty: 'CC 刷新日志为空',
       shareRefreshHint: '各页按钮只刷新自己的路由（OC 页刷 OpenCode Go，CC 页刷 Command Code，保存把勾选写回目录）；自动刷新计划仍同时覆盖两条订阅路由，NVIDIA 在其页单独探活。',
       // ── usage page ──────────────────────────────────────────────────────
@@ -398,6 +400,8 @@ window.__ModuleLoader__.load({
       infoEndpoint: 'Endpoint',
       infoModels: 'Catalog models',
       infoReadAt: 'Read at',
+      summaryRequests: 'Period requests',
+      summaryCredits: 'Credits spent',
       ccLogEmpty: 'The CC refresh log is empty',
       shareRefreshHint: 'Each page’s button owns its route only (the OC page refreshes OpenCode Go, the CC page Command Code; Save writes the checks back); the auto-refresh schedule still covers both subscription routes, and NVIDIA probes separately on its page.',
       // ── usage page ──────────────────────────────────────────────────────
@@ -1319,9 +1323,12 @@ window.__ModuleLoader__.load({
       if (quota.state === 'ok') {
         const acct = quota.account
         const cfg = route || {}
+        const usage = quota.usage || {}
         cards.push(infoCard([
           [T.accountName, acct ? (acct.name || acct.userName || acct.id) : ''],
           [T.accountOrg, acct ? acct.orgId : ''],
+          [T.summaryRequests, usage.totalCount],
+          [T.summaryCredits, usage.totalCredits],
           [T.infoCredential, cfg.apiKeyEnv],
           [T.infoEndpoint, cfg.baseURL],
           [T.infoModels, cfg.modelCount],
