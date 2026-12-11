@@ -188,6 +188,14 @@ function readPersistedState() {
   }
 }
 
+/** The catalog-exclusion list: ids the reader unchecked, kept out of writes. */
+function sanitizeExcluded(value) {
+  if (!Array.isArray(value)) return []
+  return [...new Set(value
+    .filter((v) => typeof v === 'string' && isNonEmpty(v) && v.length < 300))]
+    .slice(0, 500)
+}
+
 /**
  * Mount the Command Code probe service.
  *
@@ -220,13 +228,24 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
   let modelStates = sanitizeModelStates(persisted?.models)
   let lastRun = sanitizeLastRun(persisted?.lastRun)
   let lastAdvertised = sanitizeAdvertised(persisted?.advertised)
+  let excluded = sanitizeExcluded(persisted?.excluded)
 
   let running = false
   let progress = null
   let activeAbort = null
   let disposed = false
 
+  // CC's own log ring: the CC page renders it directly, while the shared
+  // panel log keeps a prefixed copy. Seq-numbered so the page can consume
+  // it incrementally like the og log does.
+  const CC_LOG_MAX = 200
+  let ccLogSeq = 0
+  const ccLogLines = []
+
   function pushLog(level, message) {
+    ccLogSeq += 1
+    ccLogLines.push({ seq: ccLogSeq, at: new Date().toISOString(), level, message })
+    if (ccLogLines.length > CC_LOG_MAX) ccLogLines.splice(0, ccLogLines.length - CC_LOG_MAX)
     try {
       if (typeof log === 'function') log(level, message)
     } catch {
@@ -252,6 +271,7 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
         // ever lists thousands of ids would push the file past the read gate
         // and the next start would silently discard all Command Code state.
         advertised: lastAdvertised.slice(0, STATE_MAX_USABLE_IDS),
+        excluded,
       })
       if (body.length > STATE_MAX_BYTES) {
         pushLog('warn', `状态体积超过 ${STATE_MAX_BYTES} 字节，本次未写入 ${stateFile()}`)
@@ -763,8 +783,11 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
       progress = { phase: 'writing', done: total, total }
       pushLog('info', `探活完成：可用 ${usableIds.length}，排除 ${ids.length - usableIds.length}，正在核对配置…`)
 
-      const write = await writeCatalog(usableIds, advertised)
-      catalogCache = { fingerprint, usableIds, at: completedAt }
+      // Reader-unchecked ids stay out of the catalog but keep their verdicts:
+      // a later re-check restores them without a re-probe.
+      const keptIds = usableIds.filter((id) => !excluded.includes(id))
+      const write = await writeCatalog(keptIds, advertised)
+      catalogCache = { fingerprint, usableIds: keptIds, at: completedAt }
       negatives = pruned
       lastRun = {
         at: now(),
@@ -784,6 +807,8 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
       pushLog('info', write.changed
         ? `已写入 ${write.count} 个模型到 commandcode 路由（api=${write.api}，baseURL=${write.baseURL}，经 configEditor）`
         : `目录无变化（${write.count} 个模型），跳过配置写入`)
+      // A finished run may have moved the balance: refresh the quota too.
+      try { ensureQuota(true) } catch { /* never fails the run */ }
       return { started: true, ...lastRun }
     } catch (error) {
       if (disposed) return { started: false, reason: 'disposed' }
@@ -890,6 +915,14 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
     const who = whoamiHit.status === 'fulfilled' ? whoamiHit.value : null
     const org = qRecord(who?.org) ? who.org : null
     const orgId = org ? qStr(org.id) : null
+    const account = qRecord(who?.user)
+      ? {
+        name: qStr(who.user.name) ?? '',
+        userName: qStr(who.user.userName ?? who.user.username) ?? '',
+        id: qStr(who.user.id) ?? '',
+        orgId: orgId ?? '',
+      }
+      : null
 
     const cr = creditsHit.status === 'fulfilled' ? creditsHit.value : null
     const creditsBody = qRecord(cr?.credits) ? cr.credits
@@ -945,6 +978,7 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
       state: 'ok',
       at: new Date().toISOString(),
       error: failures.length > 0 ? failures.join('；') : null,
+      account,
       balance,
       windows,
       plan,
@@ -965,6 +999,7 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
           state: 'error',
           at: new Date().toISOString(),
           error: error?.message ? String(error.message) : String(error),
+          account: null,
           balance: null,
           windows: null,
           plan: null,
@@ -974,6 +1009,46 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
         quotaInFlight = null
       }
     })()
+  }
+
+  /** Rewrite the catalog to exactly `ids`; the rest of the usable set is
+   *  remembered as excluded so the next probe run keeps them out. Only usable
+   *  ids may be selected — an unprobed model must not enter the route. */
+  async function applySelection(ids) {
+    const wanted = [...new Set((Array.isArray(ids) ? ids : [])
+      .filter((v) => typeof v === 'string' && isNonEmpty(v)))]
+    const usableKnown = new Set([
+      ...Object.entries(modelStates)
+        .filter(([, st]) => st && st.kind === 'ok')
+        .map(([id]) => id),
+      ...(catalogCache?.usableIds || []),
+    ])
+    const selected = wanted.filter((id) => usableKnown.has(id))
+    if (selected.length === 0) throw new Error('没有可写入的模型：请先探活出可用模型')
+    const write = await writeCatalog(selected, lastAdvertised)
+    excluded = sanitizeExcluded([...usableKnown].filter((id) => !selected.includes(id)))
+    catalogCache = {
+      fingerprint: catalogCache ? catalogCache.fingerprint : '',
+      usableIds: selected,
+      at: catalogCache ? catalogCache.at : Date.now(),
+    }
+    lastRun = {
+      at: now(),
+      elapsedMs: 0,
+      ok: true,
+      error: '',
+      total: selected.length,
+      usable: write.count,
+      probed: 0,
+      count: write.count,
+      added: write.added,
+      removed: write.removed,
+      changed: write.changed,
+      trigger: '保存',
+    }
+    persistNow()
+    pushLog('info', `已按选择写入 ${write.count} 个模型（目录排除 ${excluded.length} 个）`)
+    return { ok: true, count: write.count, excluded: excluded.length }
   }
 
   /** Snapshot for the settings card and the shared status poll. */
@@ -1006,8 +1081,11 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
       route,
       routeError: routeError || list.routeError,
       quota: quotaSnapshot ? { ...quotaSnapshot } : null,
+      excluded: [...excluded],
+      logs: ccLogLines.slice(-CC_LOG_MAX),
+      logSeq: ccLogSeq,
     }
   }
 
-  return { run, status, abort, dispose }
+  return { run, status, abort, dispose, applySelection }
 }

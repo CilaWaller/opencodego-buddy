@@ -28,6 +28,14 @@ const DEFAULT_BASE = 'https://integrate.api.nvidia.com/v1'
 function normalizeBase(url) {
   return String(url ?? '').trim().replace(/\/+$/, '').toLowerCase()
 }
+
+/** The catalog-exclusion list: ids the reader unchecked, kept out of writes. */
+function sanitizeExcluded(value) {
+  if (!Array.isArray(value)) return []
+  return [...new Set(value
+    .filter((v) => typeof v === 'string' && isNonEmpty(v) && v.length < 300))]
+    .slice(0, 500)
+}
 /** pi-ai's own env name for this route; the route config may name another. */
 const DEFAULT_CREDENTIAL = 'NVIDIA_API_KEY'
 const PI_AI = '@deepseek-ai/dsh-llm-pi-ai'
@@ -308,9 +316,12 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
   const persisted = readPersisted()
 
   let results = sanitizeResults(persisted?.results, Date.now())
+  let excluded = sanitizeExcluded(persisted?.excluded)
   let running = false
   let progress = null
   let lastRun = persisted?.lastRun && typeof persisted.lastRun === 'object' ? persisted.lastRun : null
+  /** Last /models listing, so applySelection can rebuild names without a fetch. */
+  let advertisedCache = []
   /** Abort controller of the running probe pass; null when idle. */
   let runAbort = null
 
@@ -332,6 +343,7 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
         v: STATE_VERSION,
         results,
         lastRun,
+        excluded,
       })
       writeFileSync(tmp, body, 'utf8')
       renameSync(tmp, stateFile())
@@ -593,10 +605,13 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
       }
 
       results = { ...results, ...fresh }
+      advertisedCache = advertised
       const keep = usableIds({ results, configuredIds: configured, order: ids })
+      // Reader-unchecked ids stay out of the catalog but keep their verdicts.
+      const kept = keep.filter((id) => !excluded.includes(id))
       // Nothing may be written for a run the plugin has already left behind.
       if (disposedRun()) throw new Error('刷新已取消')
-      const write = await writeCatalog(keep, advertised)
+      const write = await writeCatalog(kept, advertised)
 
       lastRun = {
         at: now(),
@@ -648,6 +663,30 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
     /** Probe every model and write the survivors. */
     refresh() {
       return run()
+    },
+
+    /** Rewrite the catalog to exactly `ids`; the rest of the usable set is
+     *  remembered as excluded so the next probe keeps them out. */
+    async applySelection(ids) {
+      const wanted = [...new Set((Array.isArray(ids) ? ids : [])
+        .filter((v) => typeof v === 'string' && isNonEmpty(v)))]
+      const usableKnown = Object.entries(results)
+        .filter(([, r]) => r && r.kind === 'ok')
+        .map(([id]) => id)
+      const usableSet = new Set(usableKnown)
+      const selected = wanted.filter((id) => usableSet.has(id))
+      if (selected.length === 0) throw new Error('没有可写入的模型：请先探活出可用模型')
+      excluded = sanitizeExcluded(usableKnown.filter((id) => !selected.includes(id)))
+      const write = await writeCatalog(selected, advertisedCache)
+      lastRun = {
+        ...(lastRun || { at: now(), elapsedMs: 0, total: 0, ok: 0, dead: 0, slow: 0 }),
+        count: write.count,
+        added: write.added,
+        removed: write.removed,
+        changed: write.changed,
+      }
+      persist()
+      return { ok: true, count: write.count, excluded: excluded.length }
     },
 
     /** Current verdicts, latencies, and the last run's summary. */
@@ -705,6 +744,7 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
           slow: models.filter((m) => m.kind === 'slow').length,
           inConfig: configured.length,
         },
+        excluded: [...excluded],
       }
     },
   }

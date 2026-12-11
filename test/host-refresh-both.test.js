@@ -128,6 +128,10 @@ test('one refresh probes and writes both subscription routes', async () => {
 
       service.refresh(true)
       await waitIdle(service)
+      // The manual button owns its route alone now; the CC pass goes through
+      // the CC page's own button.
+      service.ccRun(true)
+      await waitIdle(service)
 
       const status = service.status()
       assert.equal(status.lastResult && status.lastResult.ok, true, 'the opencode-go pass completed')
@@ -182,6 +186,8 @@ test('catalog writes escape an ambient HMR transaction', async () => {
       const service = services.ogRefreshPanel
       service.refresh(true)
       await waitIdle(service)
+      service.ccRun(true)
+      await waitIdle(service)
 
       assert.equal(service.status().lastResult.ok, true, 'the opencode-go pass completed')
       assert.equal(service.status().commandcode.lastRun.ok, true, 'the Command Code pass completed')
@@ -210,6 +216,8 @@ test('an unchanged second refresh reuses the Command Code cache instead of re-pr
       await apply(ctx)
       const service = services.ogRefreshPanel
       service.refresh(true)
+      await waitIdle(service)
+      service.ccRun(true)
       await waitIdle(service)
 
       calls.length = 0

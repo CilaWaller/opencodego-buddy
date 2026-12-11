@@ -554,6 +554,14 @@ function readPersistedState() {
   }
 }
 
+/** The catalog-exclusion list: ids the reader unchecked, kept out of writes. */
+function sanitizeExcluded(value) {
+  if (!Array.isArray(value)) return []
+  return [...new Set(value
+    .filter((v) => typeof v === 'string' && isNonEmpty(v) && v.length < 300))]
+    .slice(0, 500)
+}
+
 function pruneNegatives(input, nowMs = Date.now()) {
   return sanitizeNegatives(input, nowMs)
 }
@@ -593,6 +601,8 @@ export function apply(ctx) {
   let cc = null
   /** Why the Command Code half failed to mount; surfaced as its routeError. */
   let ccMountError = ''
+  /** The mounted NVIDIA panel; applyCatalog reaches its service directly. */
+  let nvPanel = null
 
   let schedule = sanitizeSchedule(persisted?.schedule)
   // Sidebar entry toggle (like other plugins' "侧边栏入口"): when off, the
@@ -619,6 +629,7 @@ export function apply(ctx) {
   let ogModelStates = sanitizeOgModelStates(persisted?.ogModels)
   let ogLastRun = sanitizeOgLastRun(persisted?.ogLastRun)
   let lastAdvertised = sanitizeAdvertised(persisted?.advertised)
+  let ogExcluded = sanitizeExcluded(persisted?.ogExcluded)
 
   // Seed known region-blocked ids so the first refresh does not waste probes.
   // The seed is a one-time bootstrap: re-applying it on every start would keep
@@ -678,6 +689,7 @@ export function apply(ctx) {
         ogModels: ogModelStates,
         ogLastRun,
         advertised: lastAdvertised,
+        ogExcluded,
       })
       writeFileSync(tmp, body, 'utf8')
       renameSync(tmp, stateFile())
@@ -728,6 +740,23 @@ export function apply(ctx) {
   let usageSnapshot = { state: 'idle', at: null, error: null, windows: emptyWindows() }
   let usageFetchedAt = 0
   let usageInFlight = null
+
+  /** What the account cell can honestly show: the zen API has no account
+   *  endpoint (only usage / models / chat), so this is the route's own config,
+   *  read live — credential alias, endpoint, catalog size. */
+  function routeInfo() {
+    try {
+      const { route, routeKey } = findRouteEntry()
+      return {
+        credential: isNonEmpty(route.apiKeyEnv) ? String(route.apiKeyEnv) : 'OPENCODE_GO_API_KEY',
+        baseURL: isNonEmpty(route.baseURL) ? String(route.baseURL) : BASE,
+        routeKey,
+        modelCount: Array.isArray(route.models) ? route.models.length : 0,
+      }
+    } catch {
+      return null
+    }
+  }
 
   /** One usage HTTP attempt; throws on network failure so callers can retry. */
   async function fetchUsageOnce(key) {
@@ -796,6 +825,7 @@ export function apply(ctx) {
         }
       } finally {
         usageFetchedAt = Date.now()
+        if (next && next.info === undefined) next.info = routeInfo()
         usageSnapshot = next
         usageInFlight = null
       }
@@ -1123,84 +1153,12 @@ export function apply(ctx) {
       progress = { phase: 'writing', done: total, total }
       pushLog('info', `探活完成：可用 ${usableIds.length}，排除 ${ids.length - usableIds.length}，正在核对配置…`)
 
-      const { entry, route, routeKey } = findRouteEntry()
-      const existingModels = Array.isArray(route.models) ? route.models : []
-      const oldIds = new Set(existingModels
-        .map((m) => (typeof m === 'string' ? m : m && m.id))
-        .filter(isNonEmpty))
-      const newIds = new Set(usableIds)
-      const added = usableIds.filter((x) => !oldIds.has(x))
-      const removed = [...oldIds].filter((x) => !newIds.has(x))
+      // Reader-unchecked ids stay out of the catalog but keep their verdicts:
+      // re-checking one later restores it without a re-probe.
+      const keptUsable = usableIds.filter((id) => !ogExcluded.includes(id))
+      const write = await writeOgCatalog(keptUsable)
 
-      // The catalog is replaced wholesale, so a default model the probes could
-      // not reach disappears from the selector. Say so before the list is gone.
-      const preferred = currentDefaultModel()
-      if (preferred && !newIds.has(preferred)) {
-        pushLog('warn', `当前默认模型 ${preferred} 不在本次可用列表中，刷新后请到模型选择器改选`)
-      }
-
-      const byId = new Map(advertised.map((m) => [String(m.id), m]))
-      const existingById = new Map()
-      for (const item of existingModels) {
-        const id = typeof item === 'string' ? item : item && item.id
-        if (isNonEmpty(id)) existingById.set(String(id), item)
-      }
-      const models = usableIds
-        .map((id) => {
-          const prev = existingById.get(id)
-          // An entry that is already configured is the only trustworthy source
-          // of hand-tuned capacities and compat flags; rebuilding it from
-          // `/models` silently dropped them (the README promised otherwise).
-          if (prev && typeof prev === 'object') return { ...prev, id }
-          return toModel(byId.get(id))
-        })
-        .filter((m) => isNonEmpty(m.id))
-      if (models.length === 0) throw new Error('没有可用模型，拒绝写入空目录')
-
-      // The route is a subscription gateway, not an installed pi-ai provider:
-      // ids the catalog has never seen cannot inherit its protocol or endpoint,
-      // so the route declares both once. An existing value wins, so a manual
-      // choice in cordis.patch.yml survives a refresh.
-      const api = isNonEmpty(route.api) ? route.api : ROUTE_API
-      const baseURL = isNonEmpty(route.baseURL) ? route.baseURL : BASE
-      const changed = !isNonEmpty(route.api)
-        || !isNonEmpty(route.baseURL)
-        || modelSignature(existingModels) !== modelSignature(models)
-
-      if (changed) {
-        // `current` is the row's raw config while `inherited` is what other
-        // layers compose in; the write replaces the row's whole config, so the
-        // two must be merged or a route that lives in an inherited layer would
-        // take the rest of that layer's providers with it. The edit runs
-        // outside any ambient HMR transaction (see `outsideHmr`): a schedule
-        // tick whose timer was armed inside one would otherwise be rejected
-        // as a nested transaction forever.
-        await editRoute(entry, (current, inherited) => {
-          const base = {
-            ...(inherited && typeof inherited === 'object' ? inherited : {}),
-            ...(current && typeof current === 'object' ? current : {}),
-          }
-          const mergedProviders = {
-            ...(inherited && typeof inherited.providers === 'object' ? inherited.providers : {}),
-            ...(base.providers && typeof base.providers === 'object' ? base.providers : {}),
-          }
-          const currentRoute = mergedProviders[routeKey] && typeof mergedProviders[routeKey] === 'object'
-            ? mergedProviders[routeKey]
-            : {}
-          return {
-            ...base,
-            providers: {
-              ...mergedProviders,
-              [routeKey]: { ...currentRoute, api, baseURL, models },
-            },
-          }
-        })
-        pushLog('info', `已写入 ${models.length} 个模型到 opencode-go 路由（api=${api}，baseURL=${baseURL}，经 configEditor）`)
-      } else {
-        pushLog('info', `目录无变化（${models.length} 个模型），跳过配置写入`)
-      }
-
-      catalogCache = { fingerprint, usableIds, at: completedAt }
+      catalogCache = { fingerprint, usableIds: keptUsable, at: completedAt }
       negatives = pruned
 
       lastFiredAt = Date.now()
@@ -1210,14 +1168,14 @@ export function apply(ctx) {
         at: now(),
         elapsedMs: Date.now() - started,
         total: advertised.length,
-        count: models.length,
-        added,
-        removed,
-        changed,
+        count: write.count,
+        added: write.added,
+        removed: write.removed,
+        changed: write.changed,
         probed: total,
         reused: plan.carry.length,
         skipped: plan.skipped.length,
-        models: models.map((m) => ({ id: m.id, name: m.name })),
+        models: write.models.map((m) => ({ id: m.id, name: m.name })),
       }
       ogLastRun = {
         at: lastResult.at,
@@ -1225,10 +1183,12 @@ export function apply(ctx) {
         ok: true,
         error: '',
         total: advertised.length,
-        usable: models.length,
+        usable: write.count,
         probed: total,
       }
-      pushLog('info', `刷新完成：${models.length} 个模型，探活 ${total} 个，用时 ${lastResult.elapsedMs} ms`)
+      pushLog('info', `刷新完成：${write.count} 个模型，探活 ${total} 个，用时 ${lastResult.elapsedMs} ms`)
+      // A finished run may have moved the balance: refresh the quota too.
+      void loadUsage(true).catch(() => {})
       return lastResult
     } catch (error) {
       const message = abortController.signal.aborted
@@ -1267,7 +1227,9 @@ export function apply(ctx) {
   async function runRefresh(trigger, options = {}) {
     const result = await runOgRefresh(trigger, options)
     const cancelled = !result || result.error === '刷新已取消'
-    if (cc && !cancelled && !disposed) {
+    // `scope: 'og'` is the manual button on the OpenCode Go page: it owns its
+    // route alone. The auto-refresh schedule (no scope) still covers both.
+    if (options.scope !== 'og' && cc && !cancelled && !disposed) {
       try {
         await cc.run({
           trigger,
@@ -1279,6 +1241,88 @@ export function apply(ctx) {
       }
     }
     return result
+  }
+
+  /** Replace the opencode-go route's catalog with exactly `ids`. Kept entries
+   *  preserve hand-tuned capacities; new ids take what /models advertised. */
+  async function writeOgCatalog(keptIds) {
+    const { entry, route, routeKey } = findRouteEntry()
+    const existingModels = Array.isArray(route.models) ? route.models : []
+    const oldIds = new Set(existingModels
+      .map((m) => (typeof m === 'string' ? m : m && m.id))
+      .filter(isNonEmpty))
+    const newIds = new Set(keptIds)
+    const added = keptIds.filter((x) => !oldIds.has(x))
+    const removed = [...oldIds].filter((x) => !newIds.has(x))
+
+    // The catalog is replaced wholesale, so a default model the probes could
+    // not reach disappears from the selector. Say so before the list is gone.
+    const preferred = currentDefaultModel()
+    if (preferred && !newIds.has(preferred)) {
+      pushLog('warn', `当前默认模型 ${preferred} 不在本次可用列表中，刷新后请到模型选择器改选`)
+    }
+
+    const byId = new Map(lastAdvertised.map((m) => [String(m.id), m]))
+    const existingById = new Map()
+    for (const item of existingModels) {
+      const id = typeof item === 'string' ? item : item && item.id
+      if (isNonEmpty(id)) existingById.set(String(id), item)
+    }
+    const models = keptIds
+      .map((id) => {
+        const prev = existingById.get(id)
+        // An entry that is already configured is the only trustworthy source
+        // of hand-tuned capacities and compat flags; rebuilding it from
+        // `/models` silently dropped them (the README promised otherwise).
+        if (prev && typeof prev === 'object') return { ...prev, id }
+        return toModel(byId.get(id))
+      })
+      .filter((m) => isNonEmpty(m.id))
+    if (models.length === 0) throw new Error('没有可用模型，拒绝写入空目录')
+
+    // The route is a subscription gateway, not an installed pi-ai provider:
+    // ids the catalog has never seen cannot inherit its protocol or endpoint,
+    // so the route declares both once. An existing value wins, so a manual
+    // choice in cordis.patch.yml survives a refresh.
+    const api = isNonEmpty(route.api) ? route.api : ROUTE_API
+    const baseURL = isNonEmpty(route.baseURL) ? route.baseURL : BASE
+    const changed = !isNonEmpty(route.api)
+      || !isNonEmpty(route.baseURL)
+      || modelSignature(existingModels) !== modelSignature(models)
+
+    if (changed) {
+      // `current` is the row's raw config while `inherited` is what other
+      // layers compose in; the write replaces the row's whole config, so the
+      // two must be merged or a route that lives in an inherited layer would
+      // take the rest of that layer's providers with it. The edit runs
+      // outside any ambient HMR transaction (see `outsideHmr`): a schedule
+      // tick whose timer was armed inside one would otherwise be rejected
+      // as a nested transaction forever.
+      await editRoute(entry, (current, inherited) => {
+        const base = {
+          ...(inherited && typeof inherited === 'object' ? inherited : {}),
+          ...(current && typeof current === 'object' ? current : {}),
+        }
+        const mergedProviders = {
+          ...(inherited && typeof inherited.providers === 'object' ? inherited.providers : {}),
+          ...(base.providers && typeof base.providers === 'object' ? base.providers : {}),
+        }
+        const currentRoute = mergedProviders[routeKey] && typeof mergedProviders[routeKey] === 'object'
+          ? mergedProviders[routeKey]
+          : {}
+        return {
+          ...base,
+          providers: {
+            ...mergedProviders,
+            [routeKey]: { ...currentRoute, api, baseURL, models },
+          },
+        }
+      })
+      pushLog('info', `已写入 ${models.length} 个模型到 opencode-go 路由（api=${api}，baseURL=${baseURL}，经 configEditor）`)
+    } else {
+      pushLog('info', `目录无变化（${models.length} 个模型），跳过配置写入`)
+    }
+    return { count: models.length, added, removed, changed, models }
   }
 
   /** Remember an entry in an insertion-ordered Map, evicting the oldest. */
@@ -1621,12 +1665,63 @@ export function apply(ctx) {
   }
 
   const service = {
-    /** Start a refresh in the background; poll status() for progress. */
+    /** Start an opencode-go-only refresh (the log page's own button). */
     refresh(force) {
-      const ccBusy = cc && typeof cc.status === 'function' && cc.status().running === true
-      if (running || ccBusy) return { started: false, reason: 'running', at: now() }
-      void runRefresh('手动', { force: force === true })
+      if (running) return { started: false, reason: 'running', at: now() }
+      void runRefresh('手动', { force: force === true, scope: 'og' })
       return { started: true, at: now() }
+    },
+
+    /** Start a Command Code-only refresh (the CC page's own button). */
+    ccRun(force) {
+      if (!cc) return { started: false, reason: ccMountError || 'unmounted', at: now() }
+      if (running || cc.status().running) return { started: false, reason: 'running', at: now() }
+      void cc.run({ trigger: '手动', force: force === true, listOnly: schedule.listOnly === true })
+      return { started: true, at: now() }
+    },
+
+    /** Abort the Command Code pass only. */
+    ccAbort() {
+      if (!cc || typeof cc.abort !== 'function') return { aborted: false }
+      return cc.abort()
+    },
+
+    /** Rewrite a route's catalog to exactly `ids`; unchecked usable ids are
+     *  remembered as excluded so probe runs keep them out. */
+    async applyCatalog(scope, ids) {
+      const key = String(scope ?? '')
+      if (key === 'og') {
+        const known = new Set([
+          ...Object.entries(ogModelStates)
+            .filter(([, st]) => st && st.kind === 'ok')
+            .map(([id]) => id),
+          ...(catalogCache?.usableIds || []),
+        ])
+        const selected = (Array.isArray(ids) ? ids : [])
+          .filter((id) => typeof id === 'string' && known.has(id))
+        if (selected.length === 0) throw new Error('没有可写入的模型：请先探活出可用模型')
+        ogExcluded = sanitizeExcluded([...known].filter((id) => !selected.includes(id)))
+        const write = await writeOgCatalog(selected)
+        catalogCache = {
+          fingerprint: catalogCache ? catalogCache.fingerprint : '',
+          usableIds: selected,
+          at: catalogCache ? catalogCache.at : Date.now(),
+        }
+        schedulePersist()
+        pushLog('info', `已按选择写入 ${write.count} 个模型（目录排除 ${ogExcluded.length} 个）`)
+        return { ok: true, count: write.count, excluded: ogExcluded.length }
+      }
+      if (key === 'cc') {
+        if (!cc) throw new Error(ccMountError || 'Command Code 未挂载')
+        return cc.applySelection(ids)
+      }
+      if (key === 'nv') {
+        if (!nvPanel || typeof nvPanel.service.applySelection !== 'function') {
+          throw new Error('NVIDIA 探活未挂载')
+        }
+        return nvPanel.service.applySelection(ids)
+      }
+      throw new Error(`未知路由 ${key}`)
     },
 
     /** Incremental progress/log snapshot for the live log panel. */
@@ -1653,6 +1748,7 @@ export function apply(ctx) {
       return {
         running: busy,
         progress: shownProgress,
+        excluded: [...ogExcluded],
         logs: list,
         logSeq,
         logEpoch,
@@ -1815,6 +1911,7 @@ export function apply(ctx) {
       serviceKey: NVIDIA_SERVICE_KEY,
       editRoute,
     })
+    nvPanel = mounted
     if (mounted && Array.isArray(mounted.missing) && mounted.missing.length > 0) {
       pushLog('error', `NVIDIA 探活方法未实现：${mounted.missing.join(', ')}`)
     }

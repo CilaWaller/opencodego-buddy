@@ -15,6 +15,11 @@
 export const METHODS = [
   { method: 'refresh', params: [{ name: 'force', type: 'boolean' }], result: 'RefreshResult' },
   { method: 'abort', params: [], result: 'AbortResult' },
+  /** Command Code's own refresh/cancel (the CC page's buttons). */
+  { method: 'ccRun', params: [{ name: 'force', type: 'boolean' }], result: 'RefreshResult' },
+  { method: 'ccAbort', params: [], result: 'AbortResult' },
+  /** Rewrite one route's catalog to the reader's checked ids ('og'|'cc'|'nv'). */
+  { method: 'applyCatalog', params: [{ name: 'scope', type: 'string' }, { name: 'ids', type: 'array' }], result: 'ClearResult' },
   {
     method: 'status',
     params: [

@@ -649,11 +649,12 @@ test('render: the OpenCode Go speed column reports ledger history, not the probe
     return []
   })[0]
 
-  assert.deepEqual(headers(), ['模型', '状态', '延迟 (ms)', '测速'],
-    'the OpenCode Go table is the four-column model/state/latency/speed layout')
+  assert.deepEqual(headers(), ['模型', '状态', '延迟 (ms)', '测速', ''],
+    'the OpenCode Go table is the model/state/latency/speed/keep layout')
   assert.equal(speedCells().length, 2, 'every model row carries a speed cell')
-  const measured = readRow('gpt-5')
+  // The name column shows the short form (separators read as spaces).
+  const measured = readRow('gpt 5')
   assert.match(measured || '', /\b34\b/, `the measured rate prints its number: ${measured}`)
-  const noHistory = readRow('claude-sonnet-4-5')
+  const noHistory = readRow('claude sonnet 4 5')
   assert.ok(noHistory && noHistory.includes('—'), `a model with no history reads as —: ${noHistory}`)
 })

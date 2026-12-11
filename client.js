@@ -202,7 +202,19 @@ window.__ModuleLoader__.load({
       ccPlan: (name) => `套餐 ${name}`,
       ccMonthlyUsed: (used, cap) => `已用 ${used} / ${cap}`,
       ccWindowExceeded: '已用满',
-      shareRefreshHint: '「立即刷新」与自动刷新同时覆盖 OpenCode Go 与 Command Code；NVIDIA 在其页单独探活。',
+      save: '保存',
+      saveHint: '按勾选写回模型目录；取消勾选的模型不再写入目录',
+      keepHeader: '目录显示',
+      accountInfo: '基本信息',
+      accountName: '账户',
+      accountOrg: '组织',
+      accountPlan: '套餐',
+      infoCredential: '凭证',
+      infoEndpoint: '端点',
+      infoModels: '目录模型',
+      infoReadAt: '读取于',
+      ccLogEmpty: 'CC 刷新日志为空',
+      shareRefreshHint: '各页按钮只刷新自己的路由（OC 页刷 OpenCode Go，CC 页刷 Command Code，保存把勾选写回目录）；自动刷新计划仍同时覆盖两条订阅路由，NVIDIA 在其页单独探活。',
       // ── usage page ──────────────────────────────────────────────────────
       tabUsage: '用量',
       usageRange: (today, all) => `今日 ${today} 次 · 累计 ${all} 次`,
@@ -379,7 +391,19 @@ window.__ModuleLoader__.load({
       ccPlan: (name) => `Plan ${name}`,
       ccMonthlyUsed: (used, cap) => `used ${used} / ${cap}`,
       ccWindowExceeded: 'exhausted',
-      shareRefreshHint: '“Refresh now” and auto-refresh cover OpenCode Go and Command Code together; NVIDIA probes separately on its page.',
+      save: 'Save',
+      saveHint: 'Write the checked models back; unchecked ones leave the catalog',
+      keepHeader: 'In catalog',
+      accountInfo: 'Account',
+      accountName: 'Account',
+      accountOrg: 'Org',
+      accountPlan: 'Plan',
+      infoCredential: 'Credential',
+      infoEndpoint: 'Endpoint',
+      infoModels: 'Catalog models',
+      infoReadAt: 'Read at',
+      ccLogEmpty: 'The CC refresh log is empty',
+      shareRefreshHint: 'Each page’s button owns its route only (the OC page refreshes OpenCode Go, the CC page Command Code; Save writes the checks back); the auto-refresh schedule still covers both subscription routes, and NVIDIA probes separately on its page.',
       // ── usage page ──────────────────────────────────────────────────────
       tabUsage: 'Usage',
       usageRange: (today, all) => `${today} today · ${all} all time`,
@@ -470,6 +494,9 @@ window.__ModuleLoader__.load({
       descriptors: [
         desc('refresh', ['force']),
         desc('abort'),
+        desc('ccRun', ['force']),
+        desc('ccAbort'),
+        desc('applyCatalog', ['scope', 'ids']),
         desc('status', ['cursor', 'epoch']),
         desc('setSchedule', ['next']),
         desc('setSidebar', ['enabled']),
@@ -524,6 +551,50 @@ window.__ModuleLoader__.load({
 
     // Set by apply(); the whole module shares this closure, so no window global.
     let hostCtx = null
+
+    /** Short display name: last path segment, separators read as spaces
+     *  (`zai-org/glm-5.3` → `glm 5.3`); the full id stays in the tooltip. */
+    const shortModelName = (id) => {
+      const value = String(id ?? '')
+      const tail = value.includes('/') ? value.slice(value.lastIndexOf('/') + 1) : value
+      return tail.split(/[-_]+/).filter(Boolean).join(' ') || value
+    }
+
+    /** Pending per-route checkbox selections; null = follow the snapshot. */
+    const keepSelection = { og: null, cc: null, nv: null }
+    const isUsableKind = (kind) => kind === 'ok' || kind === 'carried'
+
+    /** The ids a route's save would write: the pending set, or the snapshot's
+     *  default (every usable id the reader has not unchecked). */
+    const effectiveSelection = (route, rows, excluded) => {
+      const pending = keepSelection[route]
+      if (pending) return [...pending]
+      return rows
+        .filter((m) => isUsableKind(m.kind) && !(excluded || []).includes(m.id))
+        .map((m) => m.id)
+    }
+
+    /** Record one checkbox flip; seeds the pending set from the snapshot. */
+    const toggleKeep = (route, rows, excluded) => (id, checked) => {
+      const set = new Set(effectiveSelection(route, rows, excluded))
+      if (checked) set.add(id)
+      else set.delete(id)
+      keepSelection[route] = set
+    }
+
+    /** The trailing checkbox cell of a model row. Unavailable models are
+     *  inert; usable ones default to checked unless excluded. */
+    const keepCell = (route, rows, excluded) => (m) => {
+      const usable = isUsableKind(m.kind)
+      const pending = keepSelection[route]
+      const checked = pending ? pending.has(m.id) : usable && !(excluded || []).includes(m.id)
+      return h('td', { className: 'ogr-nvKeep' },
+        h('input', {
+          type: 'checkbox', className: 'ogr-keepBox', 'aria-label': T.keepHeader,
+          defaultChecked: checked, disabled: !usable,
+          onChange: (e) => toggleKeep(route, rows, excluded)(m.id, e.target.checked),
+        }))
+    }
 
     const apiOf = () => {
       if (!hostCtx) throw new Error('刷新面板：宿主上下文尚未就绪')
@@ -665,7 +736,8 @@ window.__ModuleLoader__.load({
 .ogr-statusDot{width:7px;height:7px;border-radius:50%;background:var(--og-good);flex:none}
 .ogr-statusLine[data-tone='working'] .ogr-statusDot{background:var(--og-accent)}
 .ogr-statusLine[data-tone='bad'] .ogr-statusDot{background:var(--og-bad)}
-.ogr-headActions{flex:none;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+/* Stacked: 立即刷新 / 取消 / 保存 live in one column, right-aligned. */
+.ogr-headActions{flex:none;display:flex;flex-direction:column;gap:6px;align-items:flex-end}
 .ogr-btn{appearance:none;font-family:inherit;cursor:pointer;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);border:1px solid var(--dsw-alias-border-l2);padding:5px 12px;font-size:13px;line-height:20px;display:inline-flex;align-items:center;gap:6px}
 .ogr-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .ogr-btn:disabled{opacity:.42;cursor:default}
@@ -748,6 +820,14 @@ window.__ModuleLoader__.load({
 .ogr-session-detail{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px;margin-top:2px}
 /* ── NVIDIA tab: one button, verdicts, latency ───────────────────────── */
 .ogr-nvStats{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+/* Catalog-keep column: every column except the name centers; the two numeric
+   columns narrow so the checkbox fits without crowding the id. */
+.ogr-nvTable th:not(:first-child),.ogr-nvTable td:not(:first-child){text-align:center}
+.ogr-nvTable th,.ogr-nvTable td{padding:7px 6px}
+.ogr-nvNum{width:76px;min-width:60px}
+.ogr-nvRate{width:72px;min-width:56px}
+.ogr-nvKeep{width:36px}
+.ogr-keepBox{width:14px;height:14px;margin:0;accent-color:var(--og-accent);cursor:pointer}
 .ogr-nvStat{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;font-size:12px;line-height:18px;padding:2px 9px;border-radius:999px;border:.5px solid transparent;font-variant-numeric:tabular-nums}
 .ogr-nvStat[data-tone='ok']{color:var(--og-good);background:color-mix(in srgb,var(--og-good) 12%,transparent);border-color:color-mix(in srgb,var(--og-good) 32%,transparent)}
 .ogr-nvStat[data-tone='bad']{color:var(--og-bad);background:color-mix(in srgb,var(--og-bad) 12%,transparent);border-color:color-mix(in srgb,var(--og-bad) 32%,transparent)}
@@ -1162,7 +1242,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'ogr-secHead' },
           h('span', { className: 'ogr-secLabel' }, T.quotaSectionTitle),
         ),
-        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: '10px', marginTop: '8px' } }, windows),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: '10px', marginTop: '8px' } }, [...windows, usageInfoCard(data)]),
         data && data.error ? h('p', { className: 'ogr-hint', title: data.error }, data.error) : null,
       )
     }
@@ -1233,6 +1313,26 @@ window.__ModuleLoader__.load({
           ))
         }
       }
+      // Account facts: CC's API provides them (whoami), so they are real.
+      if (quota.state === 'ok') {
+        const acct = quota.account
+        cards.push(h('div', { key: 'info', className: 'ogr-entry' },
+          h('div', { className: 'ogr-balanceRow' },
+            h('span', { className: 'ogr-label', style: { marginLeft: 'auto' } }, T.accountInfo)),
+          h('div', { className: 'ogr-creditRow' },
+            h('span', null, T.accountName),
+            h('span', null, acct ? (acct.name || acct.userName || acct.id || '—') : '—')),
+          h('div', { className: 'ogr-creditRow' },
+            h('span', null, T.accountOrg),
+            h('span', null, acct && acct.orgId ? acct.orgId : '—')),
+          h('div', { className: 'ogr-creditRow' },
+            h('span', null, T.accountPlan),
+            h('span', null, plan ? T.ccPlan(plan.name) : '—')),
+          h('div', { className: 'ogr-creditRow' },
+            h('span', null, T.infoReadAt),
+            h('span', null, quota.at ? fmtTime(quota.at) : '—')),
+        ))
+      }
       if (cards.length === 0) return null
       return h('div', { className: 'ogr-sec' },
         h('div', { className: 'ogr-secHead' },
@@ -1240,6 +1340,65 @@ window.__ModuleLoader__.load({
         ),
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: '10px', marginTop: '8px' } }, cards),
         quota.error ? h('p', { className: 'ogr-hint', title: quota.error }, quota.error) : null,
+      )
+    }
+
+    /** CC's own refresh log: same incremental seq protocol as the og log,
+     *  fed from the commandcode section of the shared status poll. */
+    let ccLogCursor = 0
+    function CcLogBox({ snapshot }) {
+      const [lines, setLines] = useState([])
+      const boxRef = useRef(null)
+      const stickRef = useRef(true)
+      useEffect(() => {
+        const incoming = Array.isArray(snapshot && snapshot.logs) ? snapshot.logs : []
+        if (incoming.length > 0) {
+          setLines((prev) => {
+            const lastSeq = prev.length > 0 ? (prev[prev.length - 1].seq || 0) : ccLogCursor
+            const add = incoming.filter((entry) => (entry.seq || 0) > lastSeq)
+            return add.length > 0 ? [...prev, ...add].slice(-200) : prev
+          })
+        }
+        if (snapshot && Number.isFinite(snapshot.logSeq)) ccLogCursor = snapshot.logSeq
+      })
+      useEffect(() => {
+        const el = boxRef.current
+        if (el && stickRef.current) el.scrollTop = el.scrollHeight
+      })
+      return h('div', {
+        className: 'ogr-log',
+        ref: boxRef,
+        onScroll: () => {
+          const el = boxRef.current
+          if (el) stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 32
+        },
+      },
+        lines.length === 0
+          ? h('div', { className: 'ogr-empty-state' }, T.ccLogEmpty)
+          : lines.map((entry) => h('div', { key: entry.seq, className: 'ogr-line' },
+            h('span', { className: 'ogr-ts' }, fmtTime(entry.at)),
+            h('span', null, entry.message))))
+    }
+
+    /** The account cell of the OC balance block. The zen API exposes no
+     *  account endpoint, so this shows the route's own live config. */
+    function usageInfoCard(data) {
+      const info = data && data.info
+      return h('div', { key: 'info', className: 'ogr-entry' },
+        h('div', { className: 'ogr-balanceRow' },
+          h('span', { className: 'ogr-label', style: { marginLeft: 'auto' } }, T.accountInfo)),
+        h('div', { className: 'ogr-creditRow' },
+          h('span', null, T.infoCredential),
+          h('span', null, info ? info.credential : '—')),
+        h('div', { className: 'ogr-creditRow' },
+          h('span', null, T.infoEndpoint),
+          h('span', null, info ? info.baseURL : '—')),
+        h('div', { className: 'ogr-creditRow' },
+          h('span', null, T.infoModels),
+          h('span', null, info ? String(info.modelCount) : '—')),
+        h('div', { className: 'ogr-creditRow' },
+          h('span', null, T.infoReadAt),
+          h('span', null, data && data.at ? fmtTime(data.at) : '—')),
       )
     }
 
@@ -1482,6 +1641,10 @@ window.__ModuleLoader__.load({
           ok: counts.ok,
           totalModels: counts.total,
           err: error || data.routeError || null,
+          // The save button lives in the card header, so the page also ships
+          // the two inputs it needs: usable ids and the host's exclusions.
+          ids: models.filter((m) => isUsableKind(m.kind)).map((m) => m.id),
+          excluded: Array.isArray(data.excluded) ? data.excluded : [],
         }
         const before = lastReport.current
         const changed = !before
@@ -1490,6 +1653,8 @@ window.__ModuleLoader__.load({
           || before.ok !== report.ok
           || before.totalModels !== report.totalModels
           || before.err !== report.err
+          || JSON.stringify(before.ids) !== JSON.stringify(report.ids)
+          || JSON.stringify(before.excluded) !== JSON.stringify(report.excluded)
         lastReport.current = report
         if (changed) onBusy(report)
         return undefined
@@ -1529,11 +1694,12 @@ window.__ModuleLoader__.load({
                 h('th', null, T.nvColState),
                 h('th', { className: 'ogr-nvNum', title: T.nvColMs }, T.nvColMs),
                 h('th', { className: 'ogr-nvNum', title: T.nvSpeedTip }, T.nvColSpeed),
+                h('th', { className: 'ogr-nvKeep', title: T.keepHeader }, ''),
               )),
               h('tbody', null, models.map((m) => {
                 const tps = speeds[m.id]
                 return h('tr', { key: m.id, 'data-kind': m.kind },
-                  h('td', null, h('div', { className: 'ogr-nvId', title: m.id }, m.id,
+                  h('td', null, h('div', { className: 'ogr-nvId', title: m.id }, shortModelName(m.id),
                     m.inConfig ? null : h('span', { className: 'ogr-nvIdTag' }, T.nvNotInCatalog))),
                   h('td', null, h(NvBadge, { kind: m.kind })),
                   h('td', { className: 'ogr-nvNum', title: m.status ? `HTTP ${m.status}` : undefined }, nvMs(m.ms)),
@@ -1543,6 +1709,7 @@ window.__ModuleLoader__.load({
                     className: 'ogr-nvNum ogr-nvRate',
                     title: tps === undefined ? T.nvSpeedTip : `${tps} ${T.usageColTps} · ${T.nvSpeedTip}`,
                   }, tps === undefined ? T.usageNone : tps),
+                  keepCell('nv', models, data.excluded || [])(m),
                 )
               })),
             ),
@@ -1987,6 +2154,9 @@ window.__ModuleLoader__.load({
       const [nvOkCount, setNvOkCount] = useState(0)
       /** Route or poll error the NVIDIA page reports; shows on the header line. */
       const [nvErr, setNvErr] = useState('')
+      /** Usable ids and exclusions the NVIDIA page ships for the save button. */
+      const [nvIds, setNvIds] = useState(null)
+      const [nvExcluded, setNvExcluded] = useState([])
       /** Measured decode rate per OG model id, from the local usage ledger. */
       const [ogSpeeds, setOgSpeeds] = useState({})
       /** Measured decode rate per Command Code model id. */
@@ -1998,6 +2168,8 @@ window.__ModuleLoader__.load({
         setNvProgress(report.busy && report.total > 0 ? { done: report.done, total: report.total } : null)
         setNvOkCount(Number(report.ok) || 0)
         setNvErr(report.err || '')
+        if (Array.isArray(report.ids)) setNvIds(report.ids)
+        if (Array.isArray(report.excluded)) setNvExcluded(report.excluded)
       }
 
       const logRef = useRef(null)
@@ -2172,6 +2344,37 @@ window.__ModuleLoader__.load({
         setError('')
         try {
           unwrap(await api().abort(), 'abort')
+        } catch (e) {
+          setError(e.message)
+        }
+      }
+
+      /** The CC page's own refresh/cancel — it owns its route alone. */
+      const doCcRefresh = async () => {
+        setError('')
+        try {
+          const started = unwrap(await api().ccRun(true), 'ccRun')
+          if (started && started.started) runningRef.current = true
+        } catch (e) {
+          setError(e.message)
+        }
+      }
+
+      const doCcAbort = async () => {
+        setError('')
+        try {
+          unwrap(await api().ccAbort(), 'ccAbort')
+        } catch (e) {
+          setError(e.message)
+        }
+      }
+
+      /** Write the checked ids back; unchecked usable ids leave the catalog. */
+      const doApply = async (scope, rows, excluded) => {
+        setError('')
+        try {
+          unwrap(await api().applyCatalog(scope, effectiveSelection(scope, rows, excluded)), 'applyCatalog')
+          keepSelection[scope] = null
         } catch (e) {
           setError(e.message)
         }
@@ -2357,6 +2560,7 @@ window.__ModuleLoader__.load({
 
       const ogModels = Array.isArray(status.models) ? status.models : []
       const ogCounts = status.counts || { total: 0, ok: 0, dead: 0, slow: 0, excluded: 0, inConfig: 0 }
+      const ogExcluded = Array.isArray(status.excluded) ? status.excluded : []
       const ogLastRun = status.lastRun || null
       const ogRouteError = status.routeError || null
 
@@ -2387,14 +2591,16 @@ window.__ModuleLoader__.load({
                 h('th', null, T.ogColState),
                 h('th', { className: 'ogr-nvNum', title: T.ogColMs }, T.ogColMs),
                 h('th', { className: 'ogr-nvNum', title: T.nvSpeedTip }, T.nvColSpeed),
+                h('th', { className: 'ogr-nvKeep', title: T.keepHeader }, ''),
               )),
               h('tbody', null, ogModels.map((m) => h('tr', { key: m.id, 'data-kind': m.kind === 'carried' ? 'ok' : m.kind },
-                h('td', null, h('div', { className: 'ogr-nvId', title: m.id }, m.id,
+                h('td', null, h('div', { className: 'ogr-nvId', title: m.id }, shortModelName(m.id),
                   m.inConfig ? null : h('span', { className: 'ogr-nvIdTag' }, T.ogNotInCatalog))),
                 h('td', null, h(OgBadge, { kind: m.kind, id: m.id })),
                 h('td', { className: 'ogr-nvNum', title: m.status ? `HTTP ${m.status}` : undefined }, nvMs(m.ms)),
                 h('td', { className: 'ogr-nvNum ogr-nvRate', title: Number.isFinite(ogSpeeds[m.id]) ? `${ogSpeeds[m.id]} tok/s` : undefined },
                   rateLabel(ogSpeeds[m.id])),
+                keepCell('og', ogModels, ogExcluded)(m),
               ))),
             ),
         ),
@@ -2466,7 +2672,11 @@ window.__ModuleLoader__.load({
       const ccLastRun = ccSnap && ccSnap.lastRun ? ccSnap.lastRun : null
       const ccRouteError = ccSnap && ccSnap.routeError ? ccSnap.routeError : null
       const ccQuotaSnap = ccSnap && ccSnap.quota ? ccSnap.quota : null
+      const ccExcluded = (ccSnap && Array.isArray(ccSnap.excluded)) ? ccSnap.excluded : []
       const ccPage = h('div', null,
+
+        // CC's own refresh log, same shape as the log page's.
+        h(CcLogBox, { snapshot: ccSnap }),
 
         ccLastRun && ccLastRun.error && !isCancelMessage(ccLastRun.error)
           ? h('div', { className: 'ogr-result-error', style: { marginTop: '8px' } }, ccLastRun.error)
@@ -2493,14 +2703,16 @@ window.__ModuleLoader__.load({
                 h('th', null, T.ccColState),
                 h('th', { className: 'ogr-nvNum', title: T.ccColMs }, T.ccColMs),
                 h('th', { className: 'ogr-nvNum', title: T.nvSpeedTip }, T.nvColSpeed),
+                h('th', { className: 'ogr-nvKeep', title: T.keepHeader }, ''),
               )),
               h('tbody', null, ccModels.map((m) => h('tr', { key: m.id, 'data-kind': m.kind === 'carried' ? 'ok' : m.kind },
-                h('td', null, h('div', { className: 'ogr-nvId', title: m.id }, m.id,
+                h('td', null, h('div', { className: 'ogr-nvId', title: m.id }, shortModelName(m.id),
                   m.inConfig ? null : h('span', { className: 'ogr-nvIdTag' }, T.ccNotInCatalog))),
                 h('td', null, h(OgBadge, { kind: m.kind, id: m.id })),
                 h('td', { className: 'ogr-nvNum', title: m.status ? `HTTP ${m.status}` : undefined }, nvMs(m.ms)),
                 h('td', { className: 'ogr-nvNum ogr-nvRate', title: Number.isFinite(ccSpeeds[m.id]) ? `${ccSpeeds[m.id]} tok/s` : undefined },
                   rateLabel(ccSpeeds[m.id])),
+                keepCell('cc', ccModels, ccExcluded)(m),
               ))),
             ),
         ),
@@ -2566,12 +2778,14 @@ window.__ModuleLoader__.load({
       // The header operations belong to the tab they act on. The schedule page
       // starts nothing — its rule fires on its own — so it carries no buttons;
       // the NVIDIA page starts a probe instead of a refresh; and on the usage
-      // page there is nothing to start at all. The Command Code page shares the
-      // refresh button: one refresh owns both subscription routes.
+      // page there is nothing to start at all. Each route's button owns only
+      // its route: the log page refreshes opencode-go, the CC page Command
+      // Code, and the auto-refresh schedule covers both together.
       const onCommandcode = tab === 'commandcode'
       const onNvidia = tab === 'nvidia'
       const onUsage = tab === 'usage'
       const showActions = tab === 'log' || onCommandcode
+      const ccRunning = !!(ccSnap && ccSnap.running)
 
       // While the status poll is blind, the header's job is the outage and
       // the way out of it — not an action that cannot reach the host and would
@@ -2596,19 +2810,39 @@ window.__ModuleLoader__.load({
             }, h(Icon, { name: 'pulse', size: 14 }),
               nvBusy && nvProgress
                 ? T.progressOf(nvProgress.done, nvProgress.total)
-                : nvBusy ? T.nvProbingShort : T.nvProbeNow))
+                : nvBusy ? T.nvProbingShort : T.nvProbeNow),
+            h('button', {
+              className: 'ogr-btn', title: T.saveHint,
+              disabled: nvBusy || !nvIds || nvIds.length === 0,
+              onClick: () => void doApply('nv', [], nvExcluded),
+            }, T.save))
           : showActions
             ? h('div', { className: 'ogr-headActions' },
-              h('button', {
-                className: 'ogr-btn ogr-btn-primary', disabled: status.running,
-                title: T.refreshHint, onClick: doRefresh,
-              }, h(Icon, { name: 'refresh', size: 14 }), status.running ? T.refreshing : T.refreshNow),
+              onCommandcode
+                ? h('button', {
+                  className: 'ogr-btn ogr-btn-primary', disabled: ccRunning,
+                  title: T.refreshHint, onClick: doCcRefresh,
+                }, h(Icon, { name: 'refresh', size: 14 }), ccRunning ? T.refreshing : T.refreshNow)
+                : h('button', {
+                  className: 'ogr-btn ogr-btn-primary', disabled: status.running,
+                  title: T.refreshHint, onClick: doRefresh,
+                }, h(Icon, { name: 'refresh', size: 14 }), status.running ? T.refreshing : T.refreshNow),
               // Cancel stays mounted (disabled when idle) so the row never
               // changes height when a refresh starts or ends.
               h('button', {
                 className: 'ogr-btn', title: T.cancel,
-                disabled: !status.running, onClick: doAbort,
+                disabled: onCommandcode ? !ccRunning : !status.running,
+                onClick: onCommandcode ? doCcAbort : doAbort,
               }, T.cancel),
+              // Save writes the checked ids back; unchecked usable ids leave
+              // the catalog (kept out by the host's exclusion list).
+              h('button', {
+                className: 'ogr-btn', title: T.saveHint,
+                disabled: onCommandcode ? ccRunning : status.running,
+                onClick: () => void (onCommandcode
+                  ? doApply('cc', ccModels, ccExcluded)
+                  : doApply('og', ogModels, ogExcluded)),
+              }, T.save),
             )
             : null
 

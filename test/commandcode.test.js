@@ -622,7 +622,7 @@ test('commandcode: the mount exposes exactly run/status/abort/dispose', async ()
       route: { api: 'openai-completions', baseURL: 'https://cc.example/v1', models: [] },
       relay,
     })
-    assert.deepEqual(Object.keys(mounted).sort(), ['abort', 'dispose', 'run', 'status'])
+    assert.deepEqual(Object.keys(mounted).sort(), ['abort', 'applySelection', 'dispose', 'run', 'status'])
     for (const name of ['run', 'status', 'abort', 'dispose']) {
       assert.equal(typeof mounted[name], 'function', `mounted.${name} missing`)
     }
@@ -764,5 +764,36 @@ test('commandcode: quota without a configured route reports the reminder, not a 
     assert.match(snap.error, /commandcode 路由/, 'the error names the missing route')
     assert.equal(relay.calls.filter((u) => u.includes('/alpha/')).length, 0,
       'no /alpha call may go out without a route')
+  })
+})
+
+test('commandcode: applySelection rewrites the catalog and keeps the rest out', async () => {
+  await inScratchDir(async (dir) => {
+    const mod = await loadCommandCode(dir)
+    const relay = fakeRelay({
+      models: [{ id: 'cc/alpha', name: 'Alpha' }, { id: 'cc/beta', name: 'Beta' }],
+      probe: () => response(200, { choices: [] }),
+    })
+    const { state, mounted } = mountFor(mod, {
+      route: { api: 'openai-completions', baseURL: 'https://cc.example/v1', models: [] },
+      relay,
+    })
+    await mounted.run({ trigger: 'test', force: true })
+    assert.deepEqual(state.override.providers[CC_ROUTE].models.map((m) => m.id),
+      ['cc/alpha', 'cc/beta'])
+
+    const result = await mounted.applySelection(['cc/beta'])
+    assert.equal(result.ok, true)
+    assert.deepEqual(state.override.providers[CC_ROUTE].models.map((m) => m.id),
+      ['cc/beta'], 'the unchecked id leaves the catalog')
+    const snap = mounted.status()
+    assert.deepEqual(snap.excluded, ['cc/alpha'])
+    assert.ok(snap.logs.some((line) => line.message.includes('已按选择写入')),
+      'the CC log records the save')
+
+    // A later full run keeps the excluded id out of the write.
+    await mounted.run({ trigger: 'test', force: true })
+    assert.deepEqual(state.override.providers[CC_ROUTE].models.map((m) => m.id),
+      ['cc/beta'], 'the exclusion survives a refresh')
   })
 })
