@@ -194,7 +194,7 @@ window.__ModuleLoader__.load({
       ccEmpty: '还没有 Command Code 模型数据，点右上角「刷新」拉取并探活。',
 
       ccRouteUnavailable: '未找到 commandcode 路由：请在 cordis.patch.yml 配置 baseURL 为 https://api.commandcode.ai/provider/v1 的供应商（或保留 commandcode 路由名）',
-      ccBalance: '余额',
+      ccBalance: '余量',
       ccFiveHour: '5 小时',
       ccCreditUnit: '额度',
       ccPlan: (name) => `套餐 ${name}`,
@@ -383,7 +383,7 @@ window.__ModuleLoader__.load({
       ccEmpty: 'No Command Code model data yet. Click “Refresh” to fetch and probe.',
 
       ccRouteUnavailable: 'No commandcode route found — set a provider baseURL to https://api.commandcode.ai/provider/v1 in cordis.patch.yml (or keep the commandcode key)',
-      ccBalance: 'Balance',
+      ccBalance: 'Remaining',
       ccFiveHour: '5 hours',
       ccCreditUnit: 'credits',
       ccPlan: (name) => `Plan ${name}`,
@@ -676,6 +676,9 @@ window.__ModuleLoader__.load({
 
     const quotaTone = (pct) => !Number.isFinite(pct) ? 'none' : pct < 20 ? 'bad' : pct < 50 ? 'warn' : 'ok'
 
+    /** Credits read better rounded: 51.928588006 → 51.9. */
+    const fmtCredits = (n) => Number.isFinite(n) ? String(Math.round(n * 10) / 10) : '—'
+
     /** A cancel the reader asked for is an ended state, not a failure to act on. */
     const isCancelMessage = (message) => typeof message === 'string' && message.includes('已取消')
 
@@ -852,9 +855,13 @@ window.__ModuleLoader__.load({
 .ogr-nvRate{width:72px;min-width:56px}
 .ogr-nvKeep{width:36px}
 .ogr-keepBox{width:14px;height:14px;margin:0;accent-color:var(--og-accent);cursor:pointer}
+/* Card rows keep one line: rounded numbers then always fit the third.
+   The account card opts back into wrapping for long URLs. */
+.ogr-balanceRow span,.ogr-entry>.ogr-creditRow span{white-space:nowrap}
 /* The account/config cell spans the whole balance grid — a cramped side
    cell clipped its label column (穿模). Long values wrap, never push. */
 .ogr-infoCard{grid-column:1/-1}
+.ogr-infoCard .ogr-creditRow span{white-space:normal}
 .ogr-infoCard .ogr-creditRow{gap:12px}
 .ogr-infoCard .ogr-creditRow span:last-child{min-width:0;word-break:break-all;text-align:right}
 /* The select-all toggle rides the counters row's right end. */
@@ -1307,7 +1314,7 @@ window.__ModuleLoader__.load({
         const reset = quotaUntil(plan && plan.currentPeriodEnd)
         cards.push(h('div', { key: 'balance', className: 'ogr-entry', 'data-tone': quotaTone(pct) },
           h('div', { className: 'ogr-balanceRow' },
-            h('span', { className: 'ogr-balance' }, bal.monthly),
+            h('span', { className: 'ogr-balance' }, fmtCredits(bal.monthly)),
             h('span', { className: 'ogr-balanceUnit' }, T.ccCreditUnit),
             h('span', { className: 'ogr-label', style: { marginLeft: 'auto' } }, T.ccBalance),
             h('span', { className: 'ogr-meta' }, plan ? T.ccPlan(plan.name) : ''),
@@ -1316,7 +1323,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'ogr-barFill', style: { width: pct === null ? '0%' : `${pct}%` } }),
           ),
           h('div', { className: 'ogr-creditRow' },
-            h('span', null, used != null && cap != null ? T.ccMonthlyUsed(used, cap) : (reset || T.noDataShort)),
+            h('span', null, used != null && cap != null ? T.ccMonthlyUsed(fmtCredits(used), cap) : (reset || T.noDataShort)),
             h('span', null, reset || ''),
           ),
         ))
@@ -1339,7 +1346,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 'ogr-barFill', style: { width: pct === null ? '0%' : `${pct}%` } }),
             ),
             h('div', { className: 'ogr-creditRow' },
-              h('span', null, `${w.used}/${w.cap}`),
+              h('span', null, `${fmtCredits(w.used)}/${w.cap}`),
               h('span', null, quotaUntil(w.resetAt) || (w.exceeded ? T.resetSoon : '')),
             ),
           ))
