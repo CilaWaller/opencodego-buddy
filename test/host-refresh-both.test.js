@@ -157,6 +157,43 @@ test('one refresh probes and writes both subscription routes', async () => {
   })
 })
 
+test('catalog writes escape an ambient HMR transaction', async () => {
+  await inScratchDir(async () => {
+    const realFetch = globalThis.fetch
+    const calls = []
+    globalThis.fetch = relayFetch(calls)
+    const routes = {
+      'opencode-go': { apiKeyEnv: 'OPENCODE_GO_API_KEY', api: 'openai-completions', baseURL: 'https://opencode.ai/zen/go/v1', models: [] },
+      commandcode: { apiKeyEnv: 'COMMANDCODE_API_KEY', api: 'openai-completions', baseURL: 'https://api.commandcode.ai/provider/v1', models: [] },
+    }
+    const services = {}
+    const { ctx } = fakeCtx(services, routes)
+    // A timer armed inside an HMR transaction carries the transaction's store
+    // on every later tick; the host then rejects the catalog write with
+    // "HMR transactions cannot be nested". The escape hatch is
+    // `hmr.executing.exit` — every edit must run through it.
+    const escapes = []
+    ctx.get = (name) => (name === 'hmr'
+      ? { executing: { exit: (fn) => { escapes.push(1); return fn() } } }
+      : undefined)
+    const { apply } = await import('../index.js')
+    try {
+      await apply(ctx)
+      const service = services.ogRefreshPanel
+      service.refresh(true)
+      await waitIdle(service)
+
+      assert.equal(service.status().lastResult.ok, true, 'the opencode-go pass completed')
+      assert.equal(service.status().commandcode.lastRun.ok, true, 'the Command Code pass completed')
+      assert.deepEqual(routes['opencode-go'].models.map((m) => m.id), ['og-ok'])
+      assert.deepEqual(routes.commandcode.models.map((m) => m.id), ['cc/ok'])
+      assert.ok(escapes.length >= 2, `both route writes escaped (got ${escapes.length})`)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+})
+
 test('an unchanged second refresh reuses the Command Code cache instead of re-probing it', async () => {
   await inScratchDir(async () => {
     const realFetch = globalThis.fetch

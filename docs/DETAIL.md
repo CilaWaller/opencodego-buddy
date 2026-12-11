@@ -70,7 +70,7 @@
    - 手动「立即刷新」强制全量探活。
 3. 每个探活请求带 `x-opencode-session`，`max_completion_tokens: 8`（`stream: false`），15 秒超时，6 并发。若中转以"参数不被接受"为由返回 400（常见于只认 `max_tokens` 的模型），自动换参数名重试；两次都被参数拒绝则记为瞬态失败，不会把模型拉黑。
 4. 结果分三类：可用、终态失败（模型级不可用，写入 24 小时负缓存）、瞬态失败（限流/网络/5xx，写入 10 分钟负缓存）。瞬态失败但上次可用的模型会保留在目录里，不会因为一次网络抖动被删掉。
-5. 通过 `configEditor` 把可用模型写入 `llm-pi-ai` 的 `opencode-go` 路由——不直接改写 `cordis.patch.yml`。写入时会合并该条目的继承层（`inherited`）与当前值，不会顺带抹掉其它 provider 的配置；目录与现有配置一致时跳过写入，避免无意义的 HMR。
+5. 通过 `configEditor` 把可用模型写入 `llm-pi-ai` 的 `opencode-go` 路由——不直接改写 `cordis.patch.yml`。写入时会合并该条目的继承层（`inherited`）与当前值，不会顺带抹掉其它 provider 的配置；目录与现有配置一致时跳过写入，避免无意义的 HMR。三次路由写入统一经 `outsideHmr`（index.js）逃逸 HMR 事务上下文：插件被一次 HMR 事务重启后，定时器继承该事务的 AsyncLocalStorage，之后每次定时写入都会被宿主误判为「HMR transactions cannot be nested」而永久失败；逃逸后写入改为在事务队列后排队。
 6. 路由会补上 `api: openai-completions` 与 `baseURL: https://opencode.ai/zen/go/v1`（路由里已有值时保留原值）。
 7. HMR 就地生效，无需重启 DSH。
 
@@ -218,4 +218,4 @@ NVIDIA 的 `GET /v1/models` 回答的是「这个账号能看到什么」，不�
 - 若当前默认模型不在本次可用列表中，日志会给出提示；刷新后请到模型选择器改选。
 - 单个模型可能因冷启动而慢（实测 `moonshotai/kimi-k3.1-pro` 超过 25 秒），状态记为「异常」而不是「不可用」。
 - 探活结果与延迟按路由分别落盘：`~/.dsh/opencodego-buddy-state.json`（opencode-go）、`~/.dsh/commandcode-buddy-state.json`（commandcode）、`~/.dsh/nvidia-buddy-state.json`（nvidia），重启后表格不会空着。
-- 测试：在源码目录运行 `npm test`（Node 内置 `node:test`，158 项：覆盖用量解析、调度计算、目录规划等纯函数，NVIDIA 的状态分类 / 保留规则 / 条目合并、Command Code 的第二次串行刷新与 400/403 归类、两边 401 不写假状态、无状态首跑保留已配置模型、用量账本的窗口闸门与加权速率、`llm/stream` 包装器（经真实宿主半边驱动）、五个页签的顺序与归属、语言键与 CSS 类一致性，以及最小 React 运行时的渲染冒烟）。
+- 测试：在源码目录运行 `npm test`（Node 内置 `node:test`，159 项：覆盖用量解析、调度计算、目录规划等纯函数，NVIDIA 的状态分类 / 保留规则 / 条目合并、Command Code 的第二次串行刷新与 400/403 归类、两边 401 不写假状态、无状态首跑保留已配置模型、目录写入的 HMR 事务逃逸、用量账本的窗口闸门与加权速率、`llm/stream` 包装器（经真实宿主半边驱动）、五个页签的顺序与归属、语言键与 CSS 类一致性，以及最小 React 运行时的渲染冒烟）。

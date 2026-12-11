@@ -79,7 +79,7 @@ window.__ModuleLoader__.load({
       statusFailed: '刷新需要处理',
       // Said when the status poll has given up on an unreachable host; the
       // two lines are the same fact at two lengths (header line / notice).
-      hostUnavailable: '宿主服务不可用：已停止轮询。完全退出并重启 DSH，或点「重试」再试一次。',
+      hostUnavailable: '宿主服务不可用：已停止轮询；可完全重启 DSH 或点「重试」。',
       hostDown: '宿主不可用',
       retryPoll: '重试',
       scheduleHint: '选择适合你的更新频率',
@@ -124,7 +124,7 @@ window.__ModuleLoader__.load({
       sidebarEntry: '侧栏入口',
       sidebarOn: '已显示',
       sidebarOff: '已隐藏',
-      sidebarHint: '在左侧栏底部显示额度状态灯；关闭后不在侧栏显示，仍可在此查看。',
+      sidebarHint: '在侧栏底部显示额度状态灯；关闭后仍可在此查看。',
       clear: '清除',
       lastRefresh: '最近一次刷新',
       failed: (e) => `失败：${e}`,
@@ -133,7 +133,7 @@ window.__ModuleLoader__.load({
       none: '无',
       resultMeta: (at, count, ms) => `${at} · ${count} 个模型 · ${ms} ms`,
       ogEmpty: '还没有模型数据，点右上角「立即刷新」拉取并探活。',
-      ogIdle: '显示上次刷新得到的模型状态；刷新时会自动发现并加入新模型。',
+      ogIdle: '显示上次刷新的模型状态；刷新时自动发现新模型。',
       ogSummary: (ok, total, inConfig) => `可用 ${ok} / ${total} 个模型，已写入目录 ${inConfig} 个`,
       ogLastRun: (at, ms) => `上次 ${at} · ${ms}`,
       ogStateOk: '可用',
@@ -181,7 +181,7 @@ window.__ModuleLoader__.load({
       nvNotInCatalog: '未写入目录',
       nvProbeNow: '一键探活',
       nvProbingShort: '探活中…',
-      nvProbeHint: '探活全部模型，显示可用与延迟，并把可用的写回模型目录',
+      nvProbeHint: '探活全部模型并把可用的写回目录',
       nvListing: '正在读取模型列表…',
       nvProbing: (done, total) => `探活中 ${done}/${total}`,
       nvIdle: '点击「一键探活」开始',
@@ -190,21 +190,21 @@ window.__ModuleLoader__.load({
       nvRouteUnavailable: '未找到 nvidia 路由，请先在 cordis.patch.yml 中配置',
       nvEmpty: '还没有探活结果',
       nvColSpeed: '测速',
-      nvSpeedTip: '历史实测解码速度（token/秒）的加权均值，来自三条路由的真实对话；没有可用样本时显示 —。',
+      nvSpeedTip: '来自真实会话的历史解码速度（tok/s）；— 表示暂无样本。',
       // ── Command Code tab ────────────────────────────────────────────────
       tabCommandcode: 'Command Code',
-      ccSubtitle: '探活 commandcode 路由的全部模型，写入可用的那些；与 OpenCode Go 共用刷新按钮、自动刷新计划与用量账本',
+      ccSubtitle: '探活 commandcode 路由，写入可用模型；与 OpenCode Go 共用刷新与计划',
       ccColModel: '模型',
       ccColState: '状态',
       ccColMs: '延迟 (ms)',
       ccInCatalog: '在目录',
       ccNotInCatalog: '未写入',
       ccEmpty: '还没有 Command Code 模型数据，点右上角「立即刷新」拉取并探活。',
-      ccIdle: '显示上次刷新得到的 Command Code 模型状态；刷新时会自动发现并加入新模型。',
+      ccIdle: '显示上次刷新的 Command Code 模型状态；刷新时自动发现新模型。',
       ccSummary: (ok, total, inConfig) => `可用 ${ok} / ${total} 个模型，已写入目录 ${inConfig} 个`,
       ccLastRun: (at, ms) => `上次 ${at} · ${ms}`,
       ccRouteUnavailable: '无法读取 commandcode 路由配置；请先在 cordis.patch.yml 中配置该路由',
-      shareRefreshHint: '「立即刷新」与自动刷新同时覆盖 OpenCode Go 与 Command Code；NVIDIA 仍由「NVIDIA」页的一键探活控制。',
+      shareRefreshHint: '「立即刷新」与自动刷新同时覆盖 OpenCode Go 与 Command Code；NVIDIA 在其页单独探活。',
       // ── usage page ──────────────────────────────────────────────────────
       tabUsage: '用量',
       usageSubtitle: '三个路由的真实对话用量与实测速度',
@@ -217,9 +217,9 @@ window.__ModuleLoader__.load({
       usageStatTtft: '首帧均值',
       usageStatTps: '解码速度',
       usageNone: '—',
-      usageEmpty: '还没有记录：用任一路由的模型聊一句，这里就会开始累计。',
-      usageUnavailable: '用量数据暂不可用：宿主没有应答用量账本（ledger）接口。通常是宿主与界面版本不一致——完全退出并重启 DSH 后恢复。',
-      usageScope: '只统计本机经 opencode-go、commandcode 与 nvidia 三个路由发出的真实对话；探活请求不计入，也不等于订阅余额（三个时间窗口见「日志」页）。',
+      usageEmpty: '暂无记录：用任一路由发一条消息即开始统计。',
+      usageUnavailable: '用量暂不可用：宿主未应答账本接口；请完全退出并重启 DSH。',
+      usageScope: '只统计本机三条路由的真实对话；探活不计入，也非订阅余额（余额在「OpenCode Go」页）。',
       // ── usage chart ─────────────────────────────────────────────────────
       usageChartTitle: '用量',
       usageChartHour: '时',
@@ -228,7 +228,7 @@ window.__ModuleLoader__.load({
       usageChartRangeHour: (day) => `${day} · 逐小时`,
       usageChartRangeDay: '近 14 天 · 每日',
       usageChartRangeWeek: '近 8 周 · 每周',
-      usageChartHint: '柱子是按该时段的 token 总量；悬停看具体数值与三条路由的拆分。',
+      usageChartHint: '柱高是该时段 token 总量；悬停看数值与路由拆分。',
       usageModelTitle: '按模型',
       usageColModel: '模型',
       usageColRoute: '路由',
@@ -259,7 +259,7 @@ window.__ModuleLoader__.load({
       statusFailed: 'Refresh needs attention',
       // Said when the status poll has given up on an unreachable host; the
       // two lines are the same fact at two lengths (header line / notice).
-      hostUnavailable: 'Host service unavailable: polling stopped. Quit DSH fully and restart, or press “Retry”.',
+      hostUnavailable: 'Host unavailable: polling stopped — fully restart DSH or press “Retry”.',
       hostDown: 'Host unavailable',
       retryPoll: 'Retry',
       scheduleHint: 'Choose a cadence that works for you',
@@ -304,7 +304,7 @@ window.__ModuleLoader__.load({
       sidebarEntry: 'Sidebar entry',
       sidebarOn: 'Visible',
       sidebarOff: 'Hidden',
-      sidebarHint: 'Shows a quota status light in the sidebar footer; when hidden it stays available here.',
+      sidebarHint: 'Shows a quota light in the sidebar footer; hidden ones stay readable here.',
       clear: 'Clear',
       lastRefresh: 'Last refresh',
       failed: (e) => `Failed: ${e}`,
@@ -313,7 +313,7 @@ window.__ModuleLoader__.load({
       none: 'none',
       resultMeta: (at, count, ms) => `${at} · ${count} models · ${ms} ms`,
       ogEmpty: 'No model data yet. Click “Refresh now” to fetch and probe.',
-      ogIdle: 'Shows model states from the last refresh; new models are discovered automatically on refresh.',
+      ogIdle: 'Shows the last refresh’s model states; new models are discovered on refresh.',
       ogSummary: (ok, total, inConfig) => `${ok} / ${total} usable · ${inConfig} written to catalog`,
       ogLastRun: (at, ms) => `Last ${at} · ${ms}`,
       ogStateOk: 'Usable',
@@ -361,7 +361,7 @@ window.__ModuleLoader__.load({
       nvNotInCatalog: 'not in catalog',
       nvProbeNow: 'Probe all',
       nvProbingShort: 'Probing…',
-      nvProbeHint: 'Probe every model, show verdicts and latency, and write the usable ones back',
+      nvProbeHint: 'Probe every model and write the usable ones back',
       nvListing: 'Reading the model list…',
       nvProbing: (done, total) => `Probing ${done}/${total}`,
       nvIdle: 'Click “Probe all” to start',
@@ -370,21 +370,21 @@ window.__ModuleLoader__.load({
       nvRouteUnavailable: 'No nvidia route found — configure it in cordis.patch.yml first',
       nvEmpty: 'No probe results yet',
       nvColSpeed: 'Speed',
-      nvSpeedTip: 'Weighted historical decode rate (tok/s) from real conversation on any of the three routes; shown as — when no usable sample exists.',
+      nvSpeedTip: 'Historical decode rate (tok/s) from real conversations; — means no sample yet.',
       // ── Command Code tab ────────────────────────────────────────────────
       tabCommandcode: 'Command Code',
-      ccSubtitle: 'Probe every model on the commandcode route and write the usable ones; shares the refresh button, auto-refresh schedule and usage ledger with OpenCode Go',
+      ccSubtitle: 'Probe the commandcode route and write the usable models; shares refresh and schedule with OpenCode Go',
       ccColModel: 'Model',
       ccColState: 'State',
       ccColMs: 'Latency (ms)',
       ccInCatalog: 'In catalog',
       ccNotInCatalog: 'not in catalog',
       ccEmpty: 'No Command Code model data yet. Click “Refresh now” to fetch and probe.',
-      ccIdle: 'Shows Command Code model states from the last refresh; new models are discovered automatically on refresh.',
+      ccIdle: 'Shows Command Code states from the last refresh; new models are discovered on refresh.',
       ccSummary: (ok, total, inConfig) => `${ok} / ${total} usable · ${inConfig} written to catalog`,
       ccLastRun: (at, ms) => `Last ${at} · ${ms}`,
       ccRouteUnavailable: 'Unable to read the commandcode route config — configure it in cordis.patch.yml first',
-      shareRefreshHint: '“Refresh now” and auto-refresh cover OpenCode Go and Command Code together; NVIDIA is still driven by its own probe on the NVIDIA page.',
+      shareRefreshHint: '“Refresh now” and auto-refresh cover OpenCode Go and Command Code together; NVIDIA probes separately on its page.',
       // ── usage page ──────────────────────────────────────────────────────
       tabUsage: 'Usage',
       usageSubtitle: 'Real conversation usage and measured speed on all three routes',
@@ -397,9 +397,9 @@ window.__ModuleLoader__.load({
       usageStatTtft: 'First token',
       usageStatTps: 'Decode rate',
       usageNone: '—',
-      usageEmpty: 'Nothing recorded yet: send one message through either route and it starts counting.',
-      usageUnavailable: 'Usage data is unavailable for now: the host did not answer the ledger interface. That usually means the host and the page are different versions — fully quit and restart DSH.',
-      usageScope: 'Counts only real conversation sent through the opencode-go, commandcode and nvidia routes on this machine. Probe requests are excluded, and this is not the subscription balance (the three time windows live on the Log page).',
+      usageEmpty: 'Nothing yet: send one message through any route to start counting.',
+      usageUnavailable: 'Usage is unavailable: the host did not answer the ledger interface — fully quit and restart DSH.',
+      usageScope: 'Counts real conversation through the three routes on this machine; probes are excluded and this is not the subscription balance (the windows live on the OpenCode Go page).',
       // ── usage chart ─────────────────────────────────────────────────────
       usageChartTitle: 'Usage',
       usageChartHour: 'Hour',
@@ -408,7 +408,7 @@ window.__ModuleLoader__.load({
       usageChartRangeHour: (day) => `${day} · by hour`,
       usageChartRangeDay: 'Last 14 days · per day',
       usageChartRangeWeek: 'Last 8 weeks · per week',
-      usageChartHint: 'Each bar is that period\u2019s token total; hover for the exact figure and the split per route (all three).',
+      usageChartHint: 'Each bar is the period’s token total; hover for the figure and per-route split.',
       usageModelTitle: 'By model',
       usageColModel: 'Model',
       usageColRoute: 'Route',
@@ -647,17 +647,15 @@ window.__ModuleLoader__.load({
     const css = `
 /* Four-tab card in the style of DSH CodeArts: one settings card, a compact
    header, a segmented tab strip, and one active panel. Theme tokens only. */
-.ogr-usagePanel{--og-accent:var(--dsw-alias-brand-primary);--og-good:var(--dsw-alias-state-success-primary,var(--og-accent));--og-warn:var(--dsw-alias-state-warn-primary,var(--og-accent));--og-bad:var(--dsw-alias-state-error-primary,var(--og-accent));box-sizing:border-box;max-width:1100px;margin:0 auto;padding:24px 24px 40px;color:var(--dsw-alias-label-primary);display:flex;flex-direction:column;gap:16px;min-height:100%}
-.ogr-usagePanelHead{display:flex;flex-direction:column;gap:6px}
-.ogr-usagePanelTitle{margin:0;font-size:22px;line-height:1.2;font-weight:700;color:var(--dsw-alias-label-primary)}
-.ogr-usagePanelSub{margin:0;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-secondary)}
-.ogr-usagePanelBody{min-width:0}
-.ogr-root{--og-accent:var(--dsw-alias-brand-primary);--og-good:var(--dsw-alias-state-success-primary,var(--og-accent));--og-warn:var(--dsw-alias-state-warn-primary,var(--og-accent));--og-bad:var(--dsw-alias-state-error-primary,var(--og-accent));box-sizing:border-box;width:100%;max-width:none;padding:calc(16px + var(--dsh-frame-top-clearance,0px)) clamp(16px,2vw,24px) 32px;color:var(--dsw-alias-label-primary);overflow:auto}
+.ogr-root{--og-accent:var(--dsw-alias-brand-primary);--og-good:var(--dsw-alias-state-success-primary,var(--og-accent));--og-warn:var(--dsw-alias-state-warn-primary,var(--og-accent));--og-bad:var(--dsw-alias-state-error-primary,var(--og-accent));box-sizing:border-box;width:100%;max-width:none;padding:calc(16px + var(--dsh-frame-top-clearance,0px)) clamp(16px,2vw,24px) 24px;color:var(--dsw-alias-label-primary);overflow:auto}
 .ogr-card{border:.5px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l2));border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-1));box-sizing:border-box;width:100%;max-width:none}
-.ogr-head{align-items:flex-start;gap:12px;padding:14px 16px;display:flex;flex-wrap:wrap}
+.ogr-head{align-items:flex-start;gap:12px;padding:12px 16px;display:flex;flex-wrap:wrap}
 .ogr-headText{flex-direction:column;flex:1;gap:6px;min-width:220px;display:flex}
 .ogr-name{color:var(--dsw-alias-label-primary);font-size:15px;font-weight:600;line-height:22px;margin:0}
-.ogr-desc{color:var(--dsw-alias-label-tertiary);font-size:13px;line-height:20px;margin:0}
+.ogr-desc{color:var(--dsw-alias-label-tertiary);font-size:13px;line-height:20px;margin:0;min-height:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* A clamped one-line status keeps the card header the same height on every
+   tab: switching pages swaps text, never layout. */
+.ogr-headText .ogr-statusLine{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ogr-statusLine{color:var(--dsw-alias-label-primary);align-items:center;gap:6px;font-size:14px;font-weight:500;line-height:22px;display:inline-flex}
 .ogr-statusDot{width:7px;height:7px;border-radius:50%;background:var(--og-good);flex:none}
 .ogr-statusLine[data-tone='working'] .ogr-statusDot{background:var(--og-accent)}
@@ -1271,18 +1269,26 @@ window.__ModuleLoader__.load({
      * mounting is the switch. A page that is not on screen is unmounted, and
      * an unmounted page polls nothing — a flag that is always `true` would
      * only pretend to be that guarantee.
+     *
+     * The last snapshot is kept at module scope and seeds the fresh mount, so
+     * switching back to this tab paints the table immediately instead of
+     * flashing an empty list for one poll (the tab-switch flicker).
      */
+    const nvEmptySnapshot = () => ({
+      running: false, progress: null, models: [], lastRun: null,
+      route: null, routeError: null,
+      counts: { total: 0, ok: 0, dead: 0, slow: 0, inConfig: 0 },
+    })
+    let nvCache = null
+    let nvSpeedsCache = {}
+
     function NvTab({ actRef, onBusy }) {
-      const [data, setData] = useState({
-        running: false, progress: null, models: [], lastRun: null,
-        route: null, routeError: null,
-        counts: { total: 0, ok: 0, dead: 0, slow: 0, inConfig: 0 },
-      })
+      const [data, setData] = useState(() => nvCache || nvEmptySnapshot())
       const [error, setError] = useState('')
       const [busy, setBusy] = useState(false)
       const busyRef = useRef(false)
       /** Measured decode rate per model id, from the local usage ledger. */
-      const [speeds, setSpeeds] = useState({})
+      const [speeds, setSpeeds] = useState(() => ({ ...nvSpeedsCache }))
 
       // A probe takes tens of seconds, so the table refreshes on a timer while
       // it runs and the page shows progress instead of a frozen list. The
@@ -1296,7 +1302,11 @@ window.__ModuleLoader__.load({
           if (stopped) return
           try {
             const snapshot = unwrap(await nvApi().status(), 'status')
-            if (!stopped && snapshot) { setData(snapshot); fails = 0 }
+            if (!stopped && snapshot) {
+              nvCache = snapshot
+              setData(snapshot)
+              fails = 0
+            }
           } catch (e) {
             // A failing poll doubles the wait instead of knocking every 5s.
             fails += 1
@@ -1315,7 +1325,11 @@ window.__ModuleLoader__.load({
                   next[row.model] = row.tps
                 }
               }
-              setSpeeds((prev) => (sameKeys(prev, next) ? prev : next))
+              setSpeeds((prev) => {
+                if (sameKeys(prev, next)) return prev
+                nvSpeedsCache = next
+                return next
+              })
             }
           } catch {
             // No measured history available; the column reads as "—".
@@ -1345,7 +1359,10 @@ window.__ModuleLoader__.load({
           // Pull the finished snapshot immediately instead of waiting a tick.
           try {
             const snapshot = unwrap(await nvApi().status(), 'status')
-            if (snapshot) setData(snapshot)
+            if (snapshot) {
+              nvCache = snapshot
+              setData(snapshot)
+            }
           } catch {
             // The poller will pick it up.
           }
@@ -1470,11 +1487,15 @@ window.__ModuleLoader__.load({
      * answers "what did I actually spend, and how fast is each model" without
      * spending anything itself — no request on this page ever reaches an
      * upstream. Probes are excluded by construction, so the numbers below are
-     * conversation traffic and nothing synthetic.
+     * conversation traffic and nothing synthetic. The last snapshot seeds the
+     * fresh mount, so a tab switch repaints the numbers instead of flashing
+     * the empty state for one poll.
      */
+    let usageCache = null
+
     function UsagePage() {
       useLocaleTick()
-      const [data, setData] = useState(null)
+      const [data, setData] = useState(() => usageCache)
       const [error, setError] = useState('')
       const [tip, setTip] = useState(null)
       /** Which span the bar chart draws: this day's hours, recent days, weeks. */
@@ -1492,6 +1513,7 @@ window.__ModuleLoader__.load({
           try {
             const snapshot = unwrap(await apiOf().ledger(), 'ledger')
             if (!stopped && snapshot) {
+              usageCache = snapshot
               setData(snapshot)
               setError('')
               fails = 0
@@ -1889,7 +1911,6 @@ window.__ModuleLoader__.load({
       const nvAct = useRef(null)
       const [nvBusy, setNvBusy] = useState(false)
       const [nvProgress, setNvProgress] = useState(null)
-      const [nvOkCount, setNvOkCount] = useState(null)
       /** Measured decode rate per OG model id, from the local usage ledger. */
       const [ogSpeeds, setOgSpeeds] = useState({})
       /** Measured decode rate per Command Code model id. */
@@ -1899,7 +1920,6 @@ window.__ModuleLoader__.load({
         if (!report || typeof report !== 'object') return
         setNvBusy(report.busy === true)
         setNvProgress(report.busy && report.total > 0 ? { done: report.done, total: report.total } : null)
-        setNvOkCount(Number.isFinite(report.ok) && report.totalModels > 0 ? report.ok : null)
       }
 
       const logRef = useRef(null)

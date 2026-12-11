@@ -343,7 +343,7 @@ test('render: all five pages mount and render content without throwing', async (
     'the refresh page shows the switch without the balance')
   // The usage page counts traffic, and says it is not the subscription balance.
   assert.ok(seen['用量'].includes('52'), 'a measured rate renders')
-  assert.ok(/不等于订阅余额/.test(seen['用量']), 'the scope note is present')
+  assert.ok(/也非订阅余额/.test(seen['用量']), 'the scope note is present')
   // The failure card was removed from the stat grid.
   assert.ok(!/今日失败/.test(seen['用量']), 'no failure card on the usage page')
 })
@@ -574,7 +574,7 @@ test('render: a page with no ledger data says so instead of showing zeroes', asy
   clickTab(root, '用量')
   await settle()
   const printed = runtime.text(root.output).join(' ')
-  assert.ok(/还没有记录/.test(printed), 'the empty state explains how counting starts')
+  assert.ok(/暂无记录/.test(printed), 'the empty state explains how counting starts')
   assert.doesNotMatch(printed, /NaN|undefined/, 'no placeholder leaks into the text')
 })
 

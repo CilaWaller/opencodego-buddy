@@ -126,11 +126,14 @@ function readPersistedState() {
  * @param options.relay - `{ fetch }` shared with the opencode-go half.
  * @param options.version - package version, appended to the user agent.
  * @param options.log - `(level, message)` sink; the shared log panel prefixes it.
+ * @param options.editRoute - optional `configEditor.edit` wrapper (see
+ *   `outsideHmr` in index.js) that escapes an ambient HMR transaction; tests
+ *   and alternate hosts may omit it to use the editor directly.
  * @returns {{ run, status, abort, dispose }} — `run` is called by the shared
  *   refresh (manual and scheduled), `status` by the settings card, and
  *   `dispose` with the fiber's teardown so no probe outlives the plugin.
  */
-export function mountCommandCode(ctx, { relay, version = '0.0.0', log } = {}) {
+export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute = null } = {}) {
   const editor = ctx.configEditor
   const credentials = ctx.credentials
   const userAgent = `opencodego-buddy/${version}`
@@ -439,8 +442,13 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log } = {}) {
       // `current` is the row's raw config while `inherited` is what other
       // layers compose in; the write replaces the row's whole config, so both
       // must be merged or a route living in an inherited layer would take the
-      // rest of that layer's providers with it.
-      await editor.edit(entry, (current, inherited) => {
+      // rest of that layer's providers with it. `editRoute` (when supplied)
+      // escapes an ambient HMR transaction instead of being rejected as
+      // nested by `hmr.runExclusive`.
+      const doEdit = typeof editRoute === 'function'
+        ? editRoute
+        : (entry, change) => editor.edit(entry, change)
+      await doEdit(entry, (current, inherited) => {
         const base = {
           ...(inherited && typeof inherited === 'object' ? inherited : {}),
           ...(current && typeof current === 'object' ? current : {}),

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.15.1
+
+### 修复：HMR transactions cannot be nested
+
+- **根因**：宿主 `hmr.runExclusive` 会拒绝"在自己事务上下文内"发起的第二次 `configEditor.edit`。插件被一次 HMR 事务重启后（配置变更、开发时模块热载），`timer.interval` 是在事务上下文里注册的，之后每个定时 tick 都继承这个上下文——自动刷新的目录写入从此永远被误判为嵌套事务而失败。
+- **修复**：新增 `outsideHmr(ctx, fn)`（index.js 导出）。三次目录写入（opencode-go / Command Code / NVIDIA）统一经 `makeRouteEdit` 包装：宿主提供 `hmr.executing` 时用 `AsyncLocalStorage#exit` 摆脱继承，写入改为在事务队列后排队；宿主未提供时行为与原来完全一致。`mountCommandCode` / `mountNvidia` 新增 `editRoute` 注入参数。
+- 新增回归测试：一次刷新中两条路由的写入都必须经过 escape 通道。
+
+### 界面：间距、文字量与切换稳定性
+
+- **切换不再闪烁**：NVIDIA 页与用量页的最近快照保留在模块级缓存，切回时立即渲染上一次的表格/数字，而不是先闪一下空态再等一次轮询；测速列同样缓存。
+- **头部高度锁定**：副标题与状态行固定为单行（溢出省略），切页签只换文字不再改变卡片头高度；头部内边距 14px → 12px，根容器底部内边距 32px → 24px。
+- **文字减量**：副标题、共用刷新说明、测速提示、用量页说明、空态与宿主不可用提示等十余条中英文案缩短；删除四处无引用的 `.ogr-usagePanel*` 死 CSS 与 NVIDIA 页无消费者的 `nvOkCount` 状态。
+- 测试 159 项全绿。
+
 ## 1.15.0
 
 ### Command Code：与 OpenCode Go 同一套刷新

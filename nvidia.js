@@ -286,11 +286,13 @@ export function methodGap(table, service) {
  * @param options.version - package version, appended to the user agent.
  * @param options.namespace - Remote namespace named in the Typert manifest.
  * @param options.serviceKey - Service key the manifest's invocations target.
+ * @param options.editRoute - optional `configEditor.edit` wrapper (see
+ *   `outsideHmr` in index.js) that escapes an ambient HMR transaction.
  * @returns {{ service, dispose, missing }} — `dispose` aborts an in-flight run
  *   so an unload leaves no probe that can still write the catalog, and
  *   `missing` lists declared-but-unimplemented methods.
  */
-export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPACE, serviceKey = SERVICE_KEY } = {}) {
+export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPACE, serviceKey = SERVICE_KEY, editRoute = null } = {}) {
   const editor = ctx.configEditor
   const credentials = ctx.credentials
   const userAgent = `opencodego-buddy/${version}`
@@ -461,8 +463,13 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
       // `current` is the row's raw config while `inherited` is what other
       // layers compose in; the write replaces the row's whole config, so both
       // must be merged or a route living in an inherited layer would take the
-      // rest of that layer's providers with it.
-      await editor.edit(entry, (current, inherited) => {
+      // rest of that layer's providers with it. `editRoute` (when supplied)
+      // escapes an ambient HMR transaction instead of being rejected as
+      // nested by `hmr.runExclusive`.
+      const doEdit = typeof editRoute === 'function'
+        ? editRoute
+        : (entry, change) => editor.edit(entry, change)
+      await doEdit(entry, (current, inherited) => {
         const base = {
           ...(inherited && typeof inherited === 'object' ? inherited : {}),
           ...(current && typeof current === 'object' ? current : {}),

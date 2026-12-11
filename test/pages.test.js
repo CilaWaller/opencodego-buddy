@@ -769,7 +769,7 @@ test('usage page: an unreadable ledger is an error, even with a snapshot in hand
   clickTab(root, '用量')
   await settle()
   runtime.assertClean('the usage page')
-  assert.ok(/还没有记录/.test(printed(runtime)), 'the first read is genuinely empty')
+  assert.ok(/暂无记录/.test(printed(runtime)), 'the first read is genuinely empty')
 
   // The next read fails while that snapshot is still in hand. This is the
   // case that used to print "you have no records": the empty-state branch
@@ -778,8 +778,8 @@ test('usage page: an unreadable ledger is an error, even with a snapshot in hand
   flush(); await settle()
   runtime.assertClean('the usage page after a failed read')
   const failed = printed(runtime)
-  assert.ok(/完全退出并重启 DSH/.test(failed), 'the outage is named, with the fix')
-  assert.ok(!/还没有记录/.test(failed), 'an outage is not laundered into "no records"')
+  assert.ok(/重启 DSH/.test(failed), 'the outage is named, with the fix')
+  assert.ok(!/暂无记录/.test(failed), 'an outage is not laundered into "no records"')
   assert.ok(!/HTTP 404/.test(failed), 'the raw status line is not printed')
 })
 

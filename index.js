@@ -495,6 +495,45 @@ export function intervalDue(armedAt, intervalMin, nowMs = Date.now()) {
 // window, negative cache and model-shape rules. The functions are re-exported
 // above so this module's documented surface did not change.
 
+// ── HMR-safe configuration writes ─────────────────────────────────────────
+// `hmr.runExclusive` rejects a call made from *inside* its own
+// AsyncLocalStorage context ("HMR transactions cannot be nested"). That is
+// not only a live-transaction race: a fiber restarted by an HMR transaction
+// (a config change, a dev module reload) arms `timer.interval` inside that
+// context, and every later scheduled tick still carries the store — the
+// auto-refresh's catalog write would then be rejected forever.
+// `AsyncLocalStorage#exit` breaks the inheritance: the edit is queued behind
+// whatever transaction is running instead of being misjudged as its child.
+
+/**
+ * Run `fn` outside any ambient HMR transaction when the host exposes its
+ * store; otherwise run it unchanged.
+ * @param {Context} ctx - plugin context; the `hmr` service is optional.
+ * @param {() => Promise<unknown>} fn - the awaited call, usually an edit.
+ * @returns {Promise<unknown>} `fn`'s result, with its own errors propagated.
+ */
+export function outsideHmr(ctx, fn) {
+  const hmr = typeof ctx?.get === 'function' ? ctx.get('hmr') : undefined
+  const store = hmr && typeof hmr === 'object' ? hmr.executing : undefined
+  if (store && typeof store.exit === 'function') return store.exit(fn)
+  return fn()
+}
+
+/**
+ * A `configEditor.edit` that is safe to issue from any context, including a
+ * timer armed inside an HMR transaction. Shared by the opencode-go,
+ * Command Code and NVIDIA catalog writes.
+ * @param {Context} ctx
+ * @returns {(entry: Entry, change: (current: unknown, inherited: unknown) => object) => Promise<void>}
+ */
+function makeRouteEdit(ctx) {
+  const editor = ctx.configEditor
+  if (!editor || typeof editor.edit !== 'function') {
+    return async () => { throw new Error('configEditor 不可用，无法写入模型目录') }
+  }
+  return (entry, change) => outsideHmr(ctx, () => editor.edit(entry, change))
+}
+
 // ── persisted state ───────────────────────────────────────────────────────
 
 function readPersistedState() {
@@ -519,6 +558,9 @@ function pruneNegatives(input, nowMs = Date.now()) {
 export function apply(ctx) {
   const editor = ctx.configEditor
   const credentials = ctx.credentials
+  // Every catalog write (opencode-go, Command Code, NVIDIA) goes through this
+  // wrapper so a transaction-armed timer can never wedge the refresh.
+  const editRoute = makeRouteEdit(ctx)
 
   // Relay calls use this plugin's IPv4-preferring transport; dispose it with
   // the fiber so no connection pool outlives a reload.
@@ -1109,8 +1151,11 @@ export function apply(ctx) {
         // `current` is the row's raw config while `inherited` is what other
         // layers compose in; the write replaces the row's whole config, so the
         // two must be merged or a route that lives in an inherited layer would
-        // take the rest of that layer's providers with it.
-        await editor.edit(entry, (current, inherited) => {
+        // take the rest of that layer's providers with it. The edit runs
+        // outside any ambient HMR transaction (see `outsideHmr`): a schedule
+        // tick whose timer was armed inside one would otherwise be rejected
+        // as a nested transaction forever.
+        await editRoute(entry, (current, inherited) => {
           const base = {
             ...(inherited && typeof inherited === 'object' ? inherited : {}),
             ...(current && typeof current === 'object' ? current : {}),
@@ -1713,6 +1758,7 @@ export function apply(ctx) {
       version: PKG_VERSION,
       namespace: NVIDIA_NAMESPACE,
       serviceKey: NVIDIA_SERVICE_KEY,
+      editRoute,
     })
     if (mounted && Array.isArray(mounted.missing) && mounted.missing.length > 0) {
       pushLog('error', `NVIDIA 探活方法未实现：${mounted.missing.join(', ')}`)
@@ -1736,6 +1782,7 @@ export function apply(ctx) {
       relay,
       version: PKG_VERSION,
       log: (level, message) => pushLog(level, `[Command Code] ${message}`),
+      editRoute,
     })
     if (typeof cc?.dispose === 'function') ctx.effect(() => () => cc.dispose())
   } catch (error) {
