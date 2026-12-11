@@ -1409,8 +1409,9 @@ window.__ModuleLoader__.load({
     function usageInfoCard(data) {
       const info = data && data.info
       return infoCard([
-        // The zen Go credential targets OpenCode's Go plan by construction.
-        [T.accountPlan, 'Go'],
+        // Plan identity: probed from the console's go/status each usage cycle;
+        // a dash means the API key was not accepted there.
+        [T.accountPlan, data && data.plan ? data.plan : ''],
         [T.infoCredential, info ? info.credential : ''],
         [T.infoEndpoint, info ? info.baseURL : ''],
         [T.infoModels, info ? info.modelCount : ''],

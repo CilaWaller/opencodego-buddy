@@ -758,6 +758,46 @@ export function apply(ctx) {
     }
   }
 
+  /**
+   * Plan identity: the zen API has no plan endpoint, but the console's
+   * go/status does (cookie-first per CodexBar's field notes). The API key
+   * may or may not be accepted there — try it once per usage cycle; any
+   * refusal degrades to null and the card shows a dash.
+   */
+  const CONSOLE_GO_STATUS = 'https://opencode.ai/console/api/go/status'
+  function findPlanName(node, depth = 0) {
+    if (node === null || typeof node !== 'object' || depth > 3) return null
+    for (const [key, value] of Object.entries(node)) {
+      if (/^plan(Name|Id|_name|_id)?$/i.test(key) && typeof value === 'string' && value) return value
+      if (/^plan$/i.test(key)) {
+        if (typeof value === 'string' && value) return value
+        if (value && typeof value === 'object') {
+          const hit = findPlanName(value, depth + 1)
+          if (hit) return hit
+        }
+      }
+    }
+    for (const value of Object.values(node)) {
+      if (value && typeof value === 'object') {
+        const hit = findPlanName(value, depth + 1)
+        if (hit) return hit
+      }
+    }
+    return null
+  }
+  async function probePlanName(key) {
+    try {
+      const res = await relay.fetch(CONSOLE_GO_STATUS, {
+        headers: { authorization: `Bearer ${key}`, accept: 'application/json', 'user-agent': USER_AGENT },
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (!res.ok) return null
+      return findPlanName(await res.json())
+    } catch {
+      return null
+    }
+  }
+
   /** One usage HTTP attempt; throws on network failure so callers can retry. */
   async function fetchUsageOnce(key) {
     const res = await relay.fetch(USAGE_URL, {
@@ -829,6 +869,14 @@ export function apply(ctx) {
         usageSnapshot = next
         usageInFlight = null
       }
+      // Plan identity rides the same cycle (after the snapshot lands, so a
+      // slow console probe never delays the windows); a refusal stays silent.
+      if (usageSnapshot && usageSnapshot.plan === undefined) {
+        let plan = null
+        try { plan = await probePlanName(key) } catch { plan = null }
+        usageSnapshot.plan = plan
+      }
+      return usageSnapshot
       return usageSnapshot
     })()
     return usageInFlight
