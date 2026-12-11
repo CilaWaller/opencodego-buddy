@@ -854,6 +854,12 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
     return { aborted: true }
   }
 
+  /** Empty the CC log ring; the seq keeps counting so clients never rewind. */
+  function clearLogs() {
+    ccLogLines.length = 0
+    return { cleared: true }
+  }
+
   /** Stop everything: called with the fiber's teardown. */
   function dispose() {
     disposed = true
@@ -1108,5 +1114,5 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
     }
   }
 
-  return { run, status, abort, dispose, applySelection }
+  return { run, status, abort, dispose, applySelection, clearLogs }
 }

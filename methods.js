@@ -18,6 +18,8 @@ export const METHODS = [
   /** Command Code's own refresh/cancel (the CC page's buttons). */
   { method: 'ccRun', params: [{ name: 'force', type: 'boolean' }], result: 'RefreshResult' },
   { method: 'ccAbort', params: [], result: 'AbortResult' },
+  /** Empty the Command Code log ring (the CC page's clear button). */
+  { method: 'ccClearLogs', params: [], result: 'ClearResult' },
   /** Rewrite one route's catalog to the reader's checked ids ('og'|'cc'|'nv'). */
   { method: 'applyCatalog', params: [{ name: 'scope', type: 'string' }, { name: 'ids', type: 'array' }], result: 'ClearResult' },
   {

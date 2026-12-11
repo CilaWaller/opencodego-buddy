@@ -622,7 +622,8 @@ test('commandcode: the mount exposes exactly run/status/abort/dispose', async ()
       route: { api: 'openai-completions', baseURL: 'https://cc.example/v1', models: [] },
       relay,
     })
-    assert.deepEqual(Object.keys(mounted).sort(), ['abort', 'applySelection', 'dispose', 'run', 'status'])
+    assert.deepEqual(Object.keys(mounted).sort(),
+      ['abort', 'applySelection', 'clearLogs', 'dispose', 'run', 'status'])
     for (const name of ['run', 'status', 'abort', 'dispose']) {
       assert.equal(typeof mounted[name], 'function', `mounted.${name} missing`)
     }

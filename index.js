@@ -1686,6 +1686,12 @@ export function apply(ctx) {
       return cc.abort()
     },
 
+    /** Empty the Command Code log ring (the CC page's clear button). */
+    ccClearLogs() {
+      if (!cc || typeof cc.clearLogs !== 'function') return { cleared: false }
+      return cc.clearLogs()
+    },
+
     /** Rewrite a route's catalog to exactly `ids`; unchecked usable ids are
      *  remembered as excluded so probe runs keep them out. */
     async applyCatalog(scope, ids) {

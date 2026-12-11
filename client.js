@@ -132,7 +132,6 @@ window.__ModuleLoader__.load({
       none: '无',
       resultMeta: (at, count, ms) => `${at} · ${count} 个模型 · ${ms} ms`,
       ogEmpty: '还没有模型数据，点右上角「刷新」拉取并探活。',
-      ogIdle: '显示上次刷新的模型状态；刷新时自动发现新模型。',
 
       ogStateOk: '可用',
       ogStateOkFree: '可用/免费',
@@ -213,7 +212,6 @@ window.__ModuleLoader__.load({
       infoReadAt: '读取于',
       summaryRequests: '账期内请求',
       summaryCredits: '消耗 credits',
-      ccLogEmpty: 'CC 刷新日志为空',
       selectAll: '全选',
       selectNone: '全不选',
       shareRefreshHint: '各页按钮只刷新自己的路由（OC 页刷 OpenCode Go，CC 页刷 Command Code，保存把勾选写回目录）；自动刷新计划仍同时覆盖两条订阅路由，NVIDIA 在其页单独探活。',
@@ -323,7 +321,6 @@ window.__ModuleLoader__.load({
       none: 'none',
       resultMeta: (at, count, ms) => `${at} · ${count} models · ${ms} ms`,
       ogEmpty: 'No model data yet. Click “Refresh” to fetch and probe.',
-      ogIdle: 'Shows the last refresh’s model states; new models are discovered on refresh.',
 
       ogStateOk: 'Usable',
       ogStateOkFree: 'Usable · free',
@@ -404,7 +401,6 @@ window.__ModuleLoader__.load({
       infoReadAt: 'Read at',
       summaryRequests: 'Period requests',
       summaryCredits: 'Credits spent',
-      ccLogEmpty: 'The CC refresh log is empty',
       selectAll: 'Select all',
       selectNone: 'Deselect all',
       shareRefreshHint: 'Each page’s button owns its route only (the OC page refreshes OpenCode Go, the CC page Command Code; Save writes the checks back); the auto-refresh schedule still covers both subscription routes, and NVIDIA probes separately on its page.',
@@ -500,6 +496,7 @@ window.__ModuleLoader__.load({
         desc('abort'),
         desc('ccRun', ['force']),
         desc('ccAbort'),
+        desc('ccClearLogs'),
         desc('applyCatalog', ['scope', 'ids']),
         desc('status', ['cursor', 'epoch']),
         desc('setSchedule', ['next']),
@@ -1377,43 +1374,6 @@ window.__ModuleLoader__.load({
 
     /** CC's own refresh log: same incremental seq protocol as the og log,
      *  fed from the commandcode section of the shared status poll. */
-    let ccLogCursor = 0
-    function CcLogBox({ snapshot }) {
-      const [lines, setLines] = useState([])
-      const boxRef = useRef(null)
-      const stickRef = useRef(true)
-      useEffect(() => {
-        const incoming = Array.isArray(snapshot && snapshot.logs) ? snapshot.logs : []
-        if (incoming.length > 0) {
-          setLines((prev) => {
-            const lastSeq = prev.length > 0 ? (prev[prev.length - 1].seq || 0) : ccLogCursor
-            const add = incoming.filter((entry) => (entry.seq || 0) > lastSeq)
-            return add.length > 0 ? [...prev, ...add].slice(-200) : prev
-          })
-        }
-        if (snapshot && Number.isFinite(snapshot.logSeq)) ccLogCursor = snapshot.logSeq
-      })
-      useEffect(() => {
-        const el = boxRef.current
-        if (el && stickRef.current) el.scrollTop = el.scrollHeight
-      })
-      return h('div', {
-        className: 'ogr-log',
-        ref: boxRef,
-        onScroll: () => {
-          const el = boxRef.current
-          if (el) stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 32
-        },
-      },
-        lines.length === 0
-          ? h('div', { className: 'ogr-empty-state' }, T.ccLogEmpty)
-          : lines.map((entry) => h('div', { key: entry.seq, className: 'ogr-line' },
-            h('span', { className: 'ogr-ts' }, fmtTime(entry.at)),
-            h('span', null, entry.message))))
-    }
-
-    /** The account cell of the OC balance block. The zen API exposes no
-     *  account endpoint, so this shows the route's own live config. */
     /** The full-width info cell under a balance grid. Both routes share the
      *  same chrome — title right, label:value rows — and CC adds its real
      *  account rows on top of the same four facts OC shows. */
@@ -2168,6 +2128,11 @@ window.__ModuleLoader__.load({
         running: false, progress: null, lastResult: null, schedule: null, session: null,
       })
       const [logs, setLogs] = useState([])
+      /** CC's own log accumulation, same seq protocol as the og log. */
+      const [ccLogs, setCcLogs] = useState([])
+      const ccCursorRef = useRef(0)
+      const ccLogBoxRef = useRef(null)
+      const ccStickRef = useRef(true)
       const [error, setError] = useState('')
       // Set when the status poll has given up on an unreachable host. It is
       // separate from `error` (one user action failed) because the fix is
@@ -2286,6 +2251,21 @@ window.__ModuleLoader__.load({
               }
               if (Number.isFinite(snapshot.logSeq)) cursorRef.current = snapshot.logSeq
               if (Number.isFinite(snapshot.logEpoch)) epochRef.current = snapshot.logEpoch
+
+              // CC's log rides the same poll with the same seq protocol; a
+              // shrunk host seq means the host restarted, so reset the copy.
+              const ccSnapPoll = snapshot.commandcode || null
+              const ccIncoming = ccSnapPoll && Array.isArray(ccSnapPoll.logs) ? ccSnapPoll.logs : []
+              if (ccIncoming.length > 0 && ccIncoming[0].seq <= ccCursorRef.current) {
+                setCcLogs(ccIncoming.slice(-200))
+              } else if (ccIncoming.length > 0) {
+                setCcLogs((prev) => {
+                  const lastSeq = prev.length > 0 ? (prev[prev.length - 1].seq || 0) : ccCursorRef.current
+                  const add = ccIncoming.filter((entry) => (entry.seq || 0) > lastSeq)
+                  return add.length > 0 ? [...prev, ...add].slice(-200) : prev
+                })
+              }
+              if (ccSnapPoll && Number.isFinite(ccSnapPoll.logSeq)) ccCursorRef.current = ccSnapPoll.logSeq
 
               // Keep the sidebar card's visibility in sync with the saved pref.
               if (snapshot.prefs && typeof snapshot.prefs.sidebar === 'boolean') {
@@ -2459,6 +2439,18 @@ window.__ModuleLoader__.load({
         try { unwrap(await api().clearLogs(), 'clearLogs') } catch (e) { setError(e.message) }
       }
 
+      /** The CC page's own log clear — it owns its log alone. */
+      const clearCc = async () => {
+        setCcLogs([])
+        try { unwrap(await api().ccClearLogs(), 'ccClearLogs') } catch (e) { setError(e.message) }
+      }
+
+      // CC's log box sticks to the bottom like the og one does.
+      useEffect(() => {
+        const el = ccLogBoxRef.current
+        if (el && ccStickRef.current) el.scrollTop = el.scrollHeight
+      })
+
       const result = status.lastResult
       const progress = status.progress
       const hostSchedule = status.schedule
@@ -2627,7 +2619,6 @@ window.__ModuleLoader__.load({
               ))),
             ),
         ),
-        h('p', { className: 'ogr-hint', style: { marginTop: '8px' } }, T.ogIdle),
 
         result
           ? h('div', { className: 'ogr-summary', 'data-ok': result.ok !== false ? 'true' : 'false' },
@@ -2699,9 +2690,6 @@ window.__ModuleLoader__.load({
       const ccRunning = !!(ccSnap && ccSnap.running)
       const ccPage = h('div', null,
 
-        // CC's own refresh log, same shape as the log page's.
-        h(CcLogBox, { snapshot: ccSnap }),
-
         ccLastRun && ccLastRun.error && !isCancelMessage(ccLastRun.error)
           ? h('div', { className: 'ogr-result-error', style: { marginTop: '8px' } }, ccLastRun.error)
           : null,
@@ -2738,9 +2726,7 @@ window.__ModuleLoader__.load({
             ),
         ),
 
-        // CC's own subscription balance — the OC windows live on the log page,
-        // this page answers for the commandcode route only.
-        ccQuotaSection(ccQuotaSnap, ccSnap && ccSnap.route),
+
 
         ccLastRun && ccLastRun.at && !(ccLastRun.ok === false && isCancelMessage(ccLastRun.error))
           ? h('div', { className: 'ogr-summary', 'data-ok': ccLastRun.ok === false ? 'false' : 'true' },
@@ -2765,6 +2751,41 @@ window.__ModuleLoader__.load({
               ),
           )
           : null,
+
+        // CC's own refresh log, the same collapsed block the log page uses:
+        // summary line, count, clear, relative timestamps.
+        h('details', { className: 'ogr-logDetails' },
+          h('summary', { className: 'ogr-logSummary' },
+            h('span', null, T.tabLogSection),
+            h('span', { className: 'ogr-meta' }, T.logCount(ccLogs.length)),
+          ),
+          h('div', { className: 'ogr-loghead' },
+            h('span', { className: 'ogr-meta' }, T.logCount(ccLogs.length)),
+            h('button', {
+              className: 'ogr-btn', disabled: ccLogs.length === 0, onClick: clearCc,
+            }, T.clear),
+          ),
+          h('div', {
+            className: 'ogr-log', ref: ccLogBoxRef, role: 'log', 'aria-live': 'polite',
+            onScroll: (e) => {
+              const el = e.currentTarget
+              ccStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 32
+            },
+          }, ccLogs.length === 0
+            ? h('div', { className: 'ogr-empty-state' }, T.logEmptyTitle)
+            : ccLogs.map((line, i) => h('div', {
+              key: line.seq ?? `${line.at}-${i}`,
+              className: 'ogr-line',
+              style: { color: LEVEL_COLOR[line.level] || LEVEL_COLOR.info },
+            },
+              h('span', { className: 'ogr-ts', title: fmtTime(line.at) }, fmtAgo(line.at)),
+              h('span', null, line.message),
+            ))),
+        ),
+
+        // CC's own subscription balance — the OC windows live on the log page,
+        // this page answers for the commandcode route only.
+        ccQuotaSection(ccQuotaSnap, ccSnap && ccSnap.route),
       )
 
       // Compact form of the old session page: status, hits and the header on
