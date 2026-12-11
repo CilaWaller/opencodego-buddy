@@ -207,7 +207,6 @@ window.__ModuleLoader__.load({
       accountInfo: '基本信息',
       accountName: '账户',
       accountOrg: '组织',
-      accountPlan: '套餐',
       infoCredential: '凭证',
       infoEndpoint: '端点',
       infoModels: '目录模型',
@@ -395,7 +394,6 @@ window.__ModuleLoader__.load({
       accountInfo: 'Account',
       accountName: 'Account',
       accountOrg: 'Org',
-      accountPlan: 'Plan',
       infoCredential: 'Credential',
       infoEndpoint: 'Endpoint',
       infoModels: 'Catalog models',
@@ -826,6 +824,11 @@ window.__ModuleLoader__.load({
 .ogr-nvRate{width:72px;min-width:56px}
 .ogr-nvKeep{width:36px}
 .ogr-keepBox{width:14px;height:14px;margin:0;accent-color:var(--og-accent);cursor:pointer}
+/* The account/config cell spans the whole balance grid — a cramped side
+   cell clipped its label column (穿模). Long values wrap, never push. */
+.ogr-infoCard{grid-column:1/-1}
+.ogr-infoCard .ogr-creditRow{gap:12px}
+.ogr-infoCard .ogr-creditRow span:last-child{min-width:0;word-break:break-all;text-align:right}
 .ogr-nvStat{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;font-size:12px;line-height:18px;padding:2px 9px;border-radius:999px;border:.5px solid transparent;font-variant-numeric:tabular-nums}
 .ogr-nvStat[data-tone='ok']{color:var(--og-good);background:color-mix(in srgb,var(--og-good) 12%,transparent);border-color:color-mix(in srgb,var(--og-good) 32%,transparent)}
 .ogr-nvStat[data-tone='bad']{color:var(--og-bad);background:color-mix(in srgb,var(--og-bad) 12%,transparent);border-color:color-mix(in srgb,var(--og-bad) 32%,transparent)}
@@ -1253,7 +1256,7 @@ window.__ModuleLoader__.load({
      * the remaining-credits number as its headline and the estimate in the
      * small print.
      */
-    function ccQuotaSection(quota) {
+    function ccQuotaSection(quota, route) {
       if (!quota) return null
       if (quota.state === 'error') {
         return h('div', { className: 'ogr-sec' },
@@ -1311,25 +1314,19 @@ window.__ModuleLoader__.load({
           ))
         }
       }
-      // Account facts: CC's API provides them (whoami), so they are real.
+      // Account facts: CC's API provides them (whoami), so they are real. The
+      // same four route facts OC shows follow, for an identical card design.
       if (quota.state === 'ok') {
         const acct = quota.account
-        cards.push(h('div', { key: 'info', className: 'ogr-entry' },
-          h('div', { className: 'ogr-balanceRow' },
-            h('span', { className: 'ogr-label', style: { marginLeft: 'auto' } }, T.accountInfo)),
-          h('div', { className: 'ogr-creditRow' },
-            h('span', null, T.accountName),
-            h('span', null, acct ? (acct.name || acct.userName || acct.id || '—') : '—')),
-          h('div', { className: 'ogr-creditRow' },
-            h('span', null, T.accountOrg),
-            h('span', null, acct && acct.orgId ? acct.orgId : '—')),
-          h('div', { className: 'ogr-creditRow' },
-            h('span', null, T.accountPlan),
-            h('span', null, plan ? T.ccPlan(plan.name) : '—')),
-          h('div', { className: 'ogr-creditRow' },
-            h('span', null, T.infoReadAt),
-            h('span', null, quota.at ? fmtTime(quota.at) : '—')),
-        ))
+        const cfg = route || {}
+        cards.push(infoCard([
+          [T.accountName, acct ? (acct.name || acct.userName || acct.id) : ''],
+          [T.accountOrg, acct ? acct.orgId : ''],
+          [T.infoCredential, cfg.apiKeyEnv],
+          [T.infoEndpoint, cfg.baseURL],
+          [T.infoModels, cfg.modelCount],
+          [T.infoReadAt, quota.at ? fmtTime(quota.at) : ''],
+        ]))
       }
       if (cards.length === 0) return null
       return h('div', { className: 'ogr-sec' },
@@ -1380,24 +1377,27 @@ window.__ModuleLoader__.load({
 
     /** The account cell of the OC balance block. The zen API exposes no
      *  account endpoint, so this shows the route's own live config. */
-    function usageInfoCard(data) {
-      const info = data && data.info
-      return h('div', { key: 'info', className: 'ogr-entry' },
+    /** The full-width info cell under a balance grid. Both routes share the
+     *  same chrome — title right, label:value rows — and CC adds its real
+     *  account rows on top of the same four facts OC shows. */
+    function infoCard(rows) {
+      return h('div', { key: 'info', className: 'ogr-entry ogr-infoCard' },
         h('div', { className: 'ogr-balanceRow' },
           h('span', { className: 'ogr-label', style: { marginLeft: 'auto' } }, T.accountInfo)),
-        h('div', { className: 'ogr-creditRow' },
-          h('span', null, T.infoCredential),
-          h('span', null, info ? info.credential : '—')),
-        h('div', { className: 'ogr-creditRow' },
-          h('span', null, T.infoEndpoint),
-          h('span', null, info ? info.baseURL : '—')),
-        h('div', { className: 'ogr-creditRow' },
-          h('span', null, T.infoModels),
-          h('span', null, info ? String(info.modelCount) : '—')),
-        h('div', { className: 'ogr-creditRow' },
-          h('span', null, T.infoReadAt),
-          h('span', null, data && data.at ? fmtTime(data.at) : '—')),
+        rows.map(([label, value]) => h('div', { className: 'ogr-creditRow' },
+          h('span', null, label),
+          h('span', null, value === undefined || value === null || value === '' ? '—' : String(value)))),
       )
+    }
+
+    function usageInfoCard(data) {
+      const info = data && data.info
+      return infoCard([
+        [T.infoCredential, info ? info.credential : ''],
+        [T.infoEndpoint, info ? info.baseURL : ''],
+        [T.infoModels, info ? info.modelCount : ''],
+        [T.infoReadAt, data && data.at ? fmtTime(data.at) : ''],
+      ])
     }
 
     /**
@@ -2699,7 +2699,7 @@ window.__ModuleLoader__.load({
 
         // CC's own subscription balance — the OC windows live on the log page,
         // this page answers for the commandcode route only.
-        ccQuotaSection(ccQuotaSnap),
+        ccQuotaSection(ccQuotaSnap, ccSnap && ccSnap.route),
 
         ccLastRun && ccLastRun.at && !(ccLastRun.ok === false && isCancelMessage(ccLastRun.error))
           ? h('div', { className: 'ogr-summary', 'data-ok': ccLastRun.ok === false ? 'false' : 'true' },
