@@ -197,8 +197,7 @@ window.__ModuleLoader__.load({
       ccBalance: '余量',
       ccFiveHour: '5 小时',
       ccCreditUnit: '额度',
-      ccPlan: (name) => `套餐 ${name}`,
-      ccMonthlyLeft: '剩余',
+      accountPlan: '套餐',
       ccWindowExceeded: '已用满',
       save: '保存',
       saveHint: '按勾选写回模型目录；取消勾选的模型不再写入目录',
@@ -386,8 +385,7 @@ window.__ModuleLoader__.load({
       ccBalance: 'Remaining',
       ccFiveHour: '5 hours',
       ccCreditUnit: 'credits',
-      ccPlan: (name) => `Plan ${name}`,
-      ccMonthlyLeft: 'Remaining',
+      accountPlan: 'Plan',
       ccWindowExceeded: 'exhausted',
       save: 'Save',
       saveHint: 'Write the checked models back; unchecked ones leave the catalog',
@@ -1335,10 +1333,9 @@ window.__ModuleLoader__.load({
             h('span', { className: 'ogr-barFill', style: { width: pct === null ? '0%' : `${pct}%` } }),
           ),
           h('div', { className: 'ogr-creditRow' },
-            h('span', null, plan ? T.ccPlan(plan.name) : ''),
             h('span', null, cap != null
-              ? `${T.ccMonthlyLeft} ${fmtCredits(bal.monthly)} / ${cap}`
-              : `${T.ccMonthlyLeft} ${fmtCredits(bal.monthly)} ${T.ccCreditUnit}`),
+              ? `${fmtCredits(bal.monthly)} / ${cap}`
+              : `${fmtCredits(bal.monthly)} ${T.ccCreditUnit}`),
           ),
         ))
       }
@@ -1375,6 +1372,7 @@ window.__ModuleLoader__.load({
         cards.push(infoCard([
           [T.accountName, acct ? (acct.name || acct.userName || acct.id) : ''],
           [T.accountOrg, acct ? acct.orgId : ''],
+          [T.accountPlan, plan ? plan.name : ''],
           [T.summaryRequests, usage.totalCount],
           [T.summaryCredits, usage.totalCredits],
           [T.infoCredential, cfg.apiKeyEnv],
@@ -1411,6 +1409,8 @@ window.__ModuleLoader__.load({
     function usageInfoCard(data) {
       const info = data && data.info
       return infoCard([
+        // The zen Go credential targets OpenCode's Go plan by construction.
+        [T.accountPlan, 'Go'],
         [T.infoCredential, info ? info.credential : ''],
         [T.infoEndpoint, info ? info.baseURL : ''],
         [T.infoModels, info ? info.modelCount : ''],
