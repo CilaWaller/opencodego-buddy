@@ -1327,7 +1327,6 @@ window.__ModuleLoader__.load({
             h('span', { className: 'ogr-balance' }, pct === null ? '–' : Math.round(pct)),
             h('span', { className: 'ogr-balanceUnit' }, '%'),
             h('span', { className: 'ogr-label', style: { marginLeft: 'auto' } }, T.ccBalance),
-            h('span', { className: 'ogr-meta' }, reset ? quotaUntilShort(plan && plan.currentPeriodEnd) : ''),
           ),
           h('span', { className: 'ogr-bar' },
             h('span', { className: 'ogr-barFill', style: { width: pct === null ? '0%' : `${pct}%` } }),
@@ -1336,6 +1335,7 @@ window.__ModuleLoader__.load({
             h('span', null, cap != null
               ? `${fmtCredits(bal.monthly)} / ${cap}`
               : `${fmtCredits(bal.monthly)} ${T.ccCreditUnit}`),
+            h('span', null, quotaUntilShort(plan && plan.currentPeriodEnd) || ''),
           ),
         ))
       }
@@ -1358,7 +1358,7 @@ window.__ModuleLoader__.load({
             ),
             h('div', { className: 'ogr-creditRow' },
               h('span', null, `${fmtCredits(w.used)}/${w.cap}`),
-              h('span', null, quotaUntil(w.resetAt) || (w.exceeded ? T.resetSoon : '')),
+              h('span', null, quotaUntilShort(w.resetAt) || (w.exceeded ? T.resetSoon : '')),
             ),
           ))
         }
