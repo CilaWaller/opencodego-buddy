@@ -679,6 +679,19 @@ window.__ModuleLoader__.load({
     /** Credits read better rounded: 51.928588006 → 51.9. */
     const fmtCredits = (n) => Number.isFinite(n) ? String(Math.round(n * 10) / 10) : '—'
 
+    /** Compact countdown for the tight balance-card slot: whole days once
+     *  the reset is more than a day out (`26 天后重置`), full form otherwise. */
+    const quotaUntilShort = (iso) => {
+      const full = quotaUntil(iso)
+      if (!iso || !full) return full
+      const ms = Date.parse(iso) - Date.now()
+      if (Number.isFinite(ms) && ms > 0) {
+        const hours = Math.floor(ms / 3_600_000)
+        if (hours >= 24) return T.resetDay(Math.round(hours / 24))
+      }
+      return full
+    }
+
     /** A cancel the reader asked for is an ended state, not a failure to act on. */
     const isCancelMessage = (message) => typeof message === 'string' && message.includes('已取消')
 
@@ -1316,16 +1329,16 @@ window.__ModuleLoader__.load({
             h('span', { className: 'ogr-balance' }, pct === null ? '–' : Math.round(pct)),
             h('span', { className: 'ogr-balanceUnit' }, '%'),
             h('span', { className: 'ogr-label', style: { marginLeft: 'auto' } }, T.ccBalance),
-            h('span', { className: 'ogr-meta' }, plan ? T.ccPlan(plan.name) : ''),
+            h('span', { className: 'ogr-meta' }, reset ? quotaUntilShort(plan && plan.currentPeriodEnd) : ''),
           ),
           h('span', { className: 'ogr-bar' },
             h('span', { className: 'ogr-barFill', style: { width: pct === null ? '0%' : `${pct}%` } }),
           ),
           h('div', { className: 'ogr-creditRow' },
+            h('span', null, plan ? T.ccPlan(plan.name) : ''),
             h('span', null, cap != null
               ? `${T.ccMonthlyLeft} ${fmtCredits(bal.monthly)} / ${cap}`
               : `${T.ccMonthlyLeft} ${fmtCredits(bal.monthly)} ${T.ccCreditUnit}`),
-            h('span', null, reset || ''),
           ),
         ))
       }
