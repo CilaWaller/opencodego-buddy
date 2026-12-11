@@ -650,7 +650,7 @@ test('nvidia page: the header probe button really probes, and refresh leaves the
   })
 
   // The log page's header holds the refresh pair, and no probe.
-  assert.ok(buttons().some((b) => includesText(b, '立即刷新')), 'the log page offers refresh')
+  assert.ok(buttons().some((b) => includesText(b, '刷新')), 'the log page offers refresh')
   assert.ok(!buttons().some((b) => includesText(b, '一键探活')), 'the log page offers no probe')
 
   // Switching to the NVIDIA page swaps them: the probe takes the slot the

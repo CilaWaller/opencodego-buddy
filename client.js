@@ -93,7 +93,7 @@ window.__ModuleLoader__.load({
       progressLabel: '刷新进度',
       fastModel: (name, tps) => `最快 ${name} · ${tps} tok/s`,
       nextFireTitle: '下次自动刷新',
-      refreshNow: '立即刷新',
+      refreshNow: '刷新',
       refreshing: '刷新中…',
       refreshHint: '强制重新探活全部模型',
       probed: (done, total) => `探活进度 ${done}/${total}`,
@@ -113,7 +113,6 @@ window.__ModuleLoader__.load({
       tomorrow: (t) => `明天 ${t}`,
       weekday: (label, t) => `周${label} ${t}`,
       dateLabel: (m, d, t) => `${m}月${d}日 ${t}`,
-      cancel: '取消刷新',
       weekdayNames: ['日', '一', '二', '三', '四', '五', '六'],
       headerPending: '等待首次请求',
       statusLabel: '状态',
@@ -132,7 +131,7 @@ window.__ModuleLoader__.load({
       removed: '移除 ',
       none: '无',
       resultMeta: (at, count, ms) => `${at} · ${count} 个模型 · ${ms} ms`,
-      ogEmpty: '还没有模型数据，点右上角「立即刷新」拉取并探活。',
+      ogEmpty: '还没有模型数据，点右上角「刷新」拉取并探活。',
       ogIdle: '显示上次刷新的模型状态；刷新时自动发现新模型。',
       ogLastRun: (at, ms) => `上次 ${at} · ${ms}`,
       ogStateOk: '可用',
@@ -193,7 +192,7 @@ window.__ModuleLoader__.load({
       ccColMs: '延迟 (ms)',
       ccInCatalog: '在目录',
       ccNotInCatalog: '未写入',
-      ccEmpty: '还没有 Command Code 模型数据，点右上角「立即刷新」拉取并探活。',
+      ccEmpty: '还没有 Command Code 模型数据，点右上角「刷新」拉取并探活。',
       ccLastRun: (at, ms) => `上次 ${at} · ${ms}`,
       ccRouteUnavailable: '未找到 commandcode 路由：请在 cordis.patch.yml 配置 baseURL 为 https://api.commandcode.ai/provider/v1 的供应商（或保留 commandcode 路由名）',
       ccBalance: '余额',
@@ -282,7 +281,7 @@ window.__ModuleLoader__.load({
       progressLabel: 'Refresh progress',
       fastModel: (name, tps) => `fastest ${name} · ${tps} tok/s`,
       nextFireTitle: 'Next auto refresh',
-      refreshNow: 'Refresh now',
+      refreshNow: 'Refresh',
       refreshing: 'Refreshing…',
       refreshHint: 'Force-probe every model',
       probed: (done, total) => `Probing ${done}/${total}`,
@@ -302,7 +301,6 @@ window.__ModuleLoader__.load({
       tomorrow: (t) => `tomorrow ${t}`,
       weekday: (label, t) => `${label} ${t}`,
       dateLabel: (m, d, t) => `${m}/${d} ${t}`,
-      cancel: 'Cancel',
       weekdayNames: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
       headerPending: 'Awaiting first request',
       statusLabel: 'Status',
@@ -321,7 +319,7 @@ window.__ModuleLoader__.load({
       removed: 'Removed ',
       none: 'none',
       resultMeta: (at, count, ms) => `${at} · ${count} models · ${ms} ms`,
-      ogEmpty: 'No model data yet. Click “Refresh now” to fetch and probe.',
+      ogEmpty: 'No model data yet. Click “Refresh” to fetch and probe.',
       ogIdle: 'Shows the last refresh’s model states; new models are discovered on refresh.',
       ogLastRun: (at, ms) => `Last ${at} · ${ms}`,
       ogStateOk: 'Usable',
@@ -382,7 +380,7 @@ window.__ModuleLoader__.load({
       ccColMs: 'Latency (ms)',
       ccInCatalog: 'In catalog',
       ccNotInCatalog: 'not in catalog',
-      ccEmpty: 'No Command Code model data yet. Click “Refresh now” to fetch and probe.',
+      ccEmpty: 'No Command Code model data yet. Click “Refresh” to fetch and probe.',
       ccLastRun: (at, ms) => `Last ${at} · ${ms}`,
       ccRouteUnavailable: 'No commandcode route found — set a provider baseURL to https://api.commandcode.ai/provider/v1 in cordis.patch.yml (or keep the commandcode key)',
       ccBalance: 'Balance',
@@ -736,8 +734,8 @@ window.__ModuleLoader__.load({
 .ogr-statusDot{width:7px;height:7px;border-radius:50%;background:var(--og-good);flex:none}
 .ogr-statusLine[data-tone='working'] .ogr-statusDot{background:var(--og-accent)}
 .ogr-statusLine[data-tone='bad'] .ogr-statusDot{background:var(--og-bad)}
-/* Stacked: 立即刷新 / 取消 / 保存 live in one column, right-aligned. */
-.ogr-headActions{flex:none;display:flex;flex-direction:column;gap:6px;align-items:flex-end}
+/* Refresh and Save share one row; no cancel — a run finishes on its own. */
+.ogr-headActions{flex:none;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .ogr-btn{appearance:none;font-family:inherit;cursor:pointer;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);border:1px solid var(--dsw-alias-border-l2);padding:5px 12px;font-size:13px;line-height:20px;display:inline-flex;align-items:center;gap:6px}
 .ogr-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .ogr-btn:disabled{opacity:.42;cursor:default}
@@ -2340,30 +2338,12 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const doAbort = async () => {
-        setError('')
-        try {
-          unwrap(await api().abort(), 'abort')
-        } catch (e) {
-          setError(e.message)
-        }
-      }
-
-      /** The CC page's own refresh/cancel — it owns its route alone. */
+      /** The CC page's own refresh — it owns its route alone. */
       const doCcRefresh = async () => {
         setError('')
         try {
           const started = unwrap(await api().ccRun(true), 'ccRun')
           if (started && started.started) runningRef.current = true
-        } catch (e) {
-          setError(e.message)
-        }
-      }
-
-      const doCcAbort = async () => {
-        setError('')
-        try {
-          unwrap(await api().ccAbort(), 'ccAbort')
         } catch (e) {
           setError(e.message)
         }
@@ -2827,15 +2807,9 @@ window.__ModuleLoader__.load({
                   className: 'ogr-btn ogr-btn-primary', disabled: status.running,
                   title: T.refreshHint, onClick: doRefresh,
                 }, h(Icon, { name: 'refresh', size: 14 }), status.running ? T.refreshing : T.refreshNow),
-              // Cancel stays mounted (disabled when idle) so the row never
-              // changes height when a refresh starts or ends.
-              h('button', {
-                className: 'ogr-btn', title: T.cancel,
-                disabled: onCommandcode ? !ccRunning : !status.running,
-                onClick: onCommandcode ? doCcAbort : doAbort,
-              }, T.cancel),
-              // Save writes the checked ids back; unchecked usable ids leave
-              // the catalog (kept out by the host's exclusion list).
+              // Save sits beside the refresh button: write the checked ids
+              // back; unchecked usable ids leave the catalog (kept out by the
+              // host's exclusion list).
               h('button', {
                 className: 'ogr-btn', title: T.saveHint,
                 disabled: onCommandcode ? ccRunning : status.running,
