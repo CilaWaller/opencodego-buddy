@@ -48,6 +48,67 @@ const DEFAULT_BASE = 'https://api.commandcode.ai/provider/v1'
 function normalizeBase(url) {
   return String(url ?? '').trim().replace(/\/+$/, '').toLowerCase()
 }
+
+/** Known plans' monthly credit caps — reverse-engineered from the official CLI
+ *  by the community (the /alpha API has no monthly window object). Unknown
+ *  plans degrade to balance-only display. Longest prefix wins so
+ *  `individual-pro-v1` beats `individual-pro`. */
+const KNOWN_PLANS = {
+  'individual-go': { name: 'Go', monthlyCredits: 10 },
+  'individual-goat': { name: 'GOAT', monthlyCredits: 70 },
+  'individual-pro': { name: 'Pro', monthlyCredits: 30 },
+  'individual-pro-v1': { name: 'Pro', monthlyCredits: 80 },
+  'individual-provider': { name: 'Provider', monthlyCredits: 15 },
+  'individual-max': { name: 'Max', monthlyCredits: 150 },
+  'individual-ultra': { name: 'Ultra', monthlyCredits: 300 },
+  'teams-pro': { name: 'Teams Pro', monthlyCredits: 40 },
+}
+const PLAN_PREFIXES = Object.keys(KNOWN_PLANS).sort((a, b) => b.length - a.length)
+function planInfo(planId) {
+  const norm = String(planId ?? '').toLowerCase().replace(/_/g, '-')
+  const prefix = PLAN_PREFIXES.find((p) => norm.startsWith(p))
+  return prefix ? KNOWN_PLANS[prefix] : null
+}
+
+/* ── defensive parsing for the undocumented /alpha shapes ─────────────────── */
+
+function qRecord(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
+}
+function qNum(v) {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null
+}
+function qStr(v) {
+  return typeof v === 'string' && v ? v : null
+}
+/** Epoch ms / epoch seconds / ISO string → ISO string for the client. */
+function qIso(v) {
+  let ms = null
+  if (typeof v === 'number' && Number.isFinite(v)) ms = v < 1e12 ? v * 1000 : v
+  else if (typeof v === 'string' && v) {
+    const t = Date.parse(v)
+    if (!Number.isNaN(t)) ms = t
+  }
+  return ms && ms > 0 ? new Date(ms).toISOString() : null
+}
+function qPick(wl, names) {
+  for (const n of names) if (qRecord(wl?.[n])) return wl[n]
+  return null
+}
+function qWindow(raw) {
+  if (!qRecord(raw)) return null
+  const used = qNum(raw.used) ?? qNum(raw.usage) ?? qNum(raw.usedCredits) ?? qNum(raw.used_credits)
+  const cap = qNum(raw.cap) ?? qNum(raw.limit) ?? qNum(raw.capCredits) ?? qNum(raw.cap_credits)
+  const exceeded = raw.exceeded === true || raw.exceeded === 'true'
+    || (used != null && cap != null && cap > 0 && used >= cap)
+  if (used == null && cap == null) return null
+  return {
+    used: used ?? 0,
+    cap: cap ?? 0,
+    exceeded,
+    resetAt: qIso(raw.resetAt ?? raw.reset_at ?? raw.resetsAt),
+  }
+}
 /** Credential the route names; pi-ai has no built-in catalog for this route. */
 const DEFAULT_CREDENTIAL = 'COMMANDCODE_API_KEY'
 const PI_AI = '@deepseek-ai/dsh-llm-pi-ai'
@@ -774,6 +835,147 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
     if (running) abort()
   }
 
+  // ── subscription quota (undocumented /alpha/* endpoints) ─────────────────
+  // The balance data lives on the API *origin's* /alpha routes, not under
+  // /provider/v1: whoami → identity + orgId, billing/credits → balances and
+  // the 5h/weekly windows, billing/subscriptions → plan and billing period.
+  // It rides status(): status() never awaits — it only kicks a background
+  // refresh when the cache is older than the TTL, so the panel's 3s poll
+  // costs nothing extra and the section repaints when the fetch lands.
+  const QUOTA_TTL_MS = 5 * 60_000
+  const QUOTA_RETRY_MS = 60_000
+  let quotaSnapshot = null
+  let quotaAt = 0
+  let quotaInFlight = null
+
+  function quotaOrigin() {
+    try {
+      return new URL(routeBase(findRouteEntry().route)).origin
+    } catch {
+      return 'https://api.commandcode.ai'
+    }
+  }
+
+  async function fetchQuotaJson(origin, path, key) {
+    const res = await relay.fetch(`${origin}${path}`, {
+      headers: { authorization: `Bearer ${key}`, accept: 'application/json', 'user-agent': userAgent },
+      signal: timeoutSignal(20_000),
+    })
+    const text = await res.text()
+    if (!res.ok) throw new Error(`GET ${path} 返回 ${res.status}`)
+    try {
+      return JSON.parse(text)
+    } catch {
+      throw new Error(`GET ${path} 响应不是 JSON`)
+    }
+  }
+
+  async function refreshQuota() {
+    const key = await resolveKey(credentialName(findRouteEntry().route))
+    const origin = quotaOrigin()
+
+    // whoami and credits in parallel (credits carries the core data); the
+    // subscription lookup needs whoami's orgId, so it goes second.
+    const [whoamiHit, creditsHit] = await Promise.allSettled([
+      fetchQuotaJson(origin, '/alpha/whoami', key),
+      fetchQuotaJson(origin, '/alpha/billing/credits', key),
+    ])
+    // A rejected key shows up at whoami/credits as 401: say so, plainly.
+    for (const hit of [whoamiHit, creditsHit]) {
+      if (hit.status === 'rejected' && /返回 40[13]/.test(String(hit.reason?.message))) {
+        throw new Error('鉴权失败（HTTP 401），请检查 COMMANDCODE_API_KEY')
+      }
+    }
+
+    const who = whoamiHit.status === 'fulfilled' ? whoamiHit.value : null
+    const org = qRecord(who?.org) ? who.org : null
+    const orgId = org ? qStr(org.id) : null
+
+    const cr = creditsHit.status === 'fulfilled' ? creditsHit.value : null
+    const creditsBody = qRecord(cr?.credits) ? cr.credits
+      : qRecord(cr?.data) && qRecord(cr.data.credits) ? cr.data.credits : null
+    const wlBody = qRecord(cr?.windowLimits) ? cr.windowLimits
+      : qRecord(cr?.data) && qRecord(cr.data.windowLimits) ? cr.data.windowLimits : null
+
+    const subHit = await Promise.allSettled([
+      fetchQuotaJson(origin, orgId
+        ? `/alpha/billing/subscriptions?orgId=${encodeURIComponent(orgId)}`
+        : '/alpha/billing/subscriptions', key),
+    ]).then((r) => r[0])
+    const sub = subHit.status === 'fulfilled' ? subHit.value : null
+    const subBody = qRecord(sub?.data) ? sub.data
+      : qRecord(sub?.subscription) ? sub.subscription : null
+
+    const balance = creditsBody
+      ? {
+        monthly: qNum(creditsBody.monthlyCredits) ?? qNum(creditsBody.monthly_credits),
+        purchased: qNum(creditsBody.purchasedCredits) ?? qNum(creditsBody.purchased_credits),
+        free: qNum(creditsBody.freeCredits) ?? qNum(creditsBody.free_credits),
+      }
+      : null
+    const windows = wlBody
+      ? {
+        fiveHour: qWindow(qPick(wlBody, ['fiveHour', 'five_hour', 'rolling5h', '5h'])),
+        weekly: qWindow(qPick(wlBody, ['weekly', 'week'])),
+      }
+      : null
+    // planId from the subscription, falling back to the credits response.
+    const planId = qStr(subBody?.planId) ?? qStr(subBody?.plan_id)
+      ?? qStr(creditsBody?.planId) ?? qStr(creditsBody?.plan_id)
+    const info = planInfo(planId)
+    const plan = planId
+      ? {
+        planId,
+        name: info ? info.name : planId,
+        monthlyCredits: info ? info.monthlyCredits : null,
+        currentPeriodEnd: qIso(subBody?.currentPeriodEnd ?? subBody?.current_period_end),
+        cancelAtPeriodEnd: subBody?.cancelAtPeriodEnd === true,
+      }
+      : null
+
+    const failures = []
+    if (whoamiHit.status === 'rejected') failures.push(`whoami: ${whoamiHit.reason?.message}`)
+    if (creditsHit.status === 'rejected') failures.push(`billing/credits: ${creditsHit.reason?.message}`)
+    if (subHit.status === 'rejected') failures.push(`billing/subscriptions: ${subHit.reason?.message}`)
+
+    if (!balance && !windows && !plan) {
+      throw new Error(`订阅余额不可用：${failures.join('；') || '上游无数据'}`)
+    }
+    return {
+      state: 'ok',
+      at: new Date().toISOString(),
+      error: failures.length > 0 ? failures.join('；') : null,
+      balance,
+      windows,
+      plan,
+    }
+  }
+
+  /** TTL-gated background refresh; status() calls this without awaiting. */
+  function ensureQuota(force = false) {
+    const ttl = quotaSnapshot && quotaSnapshot.state === 'ok' ? QUOTA_TTL_MS : QUOTA_RETRY_MS
+    if (!force && quotaInFlight) return
+    if (!force && Date.now() - quotaAt < ttl) return
+    quotaInFlight = (async () => {
+      try {
+        const snapshot = await refreshQuota()
+        quotaSnapshot = snapshot
+      } catch (error) {
+        quotaSnapshot = {
+          state: 'error',
+          at: new Date().toISOString(),
+          error: error?.message ? String(error.message) : String(error),
+          balance: null,
+          windows: null,
+          plan: null,
+        }
+      } finally {
+        quotaAt = Date.now()
+        quotaInFlight = null
+      }
+    })()
+  }
+
   /** Snapshot for the settings card and the shared status poll. */
   function status() {
     let route = null
@@ -789,6 +991,12 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
       routeError = error?.message ? String(error.message) : String(error)
     }
     const list = buildModelList()
+    // Quota refresh rides this poll: a cache older than the TTL triggers one
+    // background fetch; until it lands the previous snapshot (if any) rides
+    // along, so the section never flickers on a 3s cadence.
+    if (!running) {
+      try { ensureQuota() } catch { /* never blocks the status snapshot */ }
+    }
     return {
       running,
       progress: progress ? { ...progress } : null,
@@ -797,6 +1005,7 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
       lastRun: lastRun ? { ...lastRun } : null,
       route,
       routeError: routeError || list.routeError,
+      quota: quotaSnapshot ? { ...quotaSnapshot } : null,
     }
   }
 

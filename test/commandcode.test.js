@@ -670,3 +670,99 @@ test('commandcode: an unconfigured route names the baseURL to configure', async 
       'the reminder carries the canonical URL')
   })
 })
+
+// ── subscription quota (undocumented /alpha endpoints) ─────────────────────
+
+function okJson(value) {
+  return { ok: true, status: 200, text: async () => JSON.stringify(value) }
+}
+
+/** A relay answering the /alpha quota endpoints with a realistic shape. */
+function alphaRelay() {
+  const calls = []
+  return {
+    calls,
+    async fetch(url) {
+      const target = String(url)
+      calls.push(target)
+      if (target.endsWith('/alpha/whoami')) {
+        return okJson({ user: { id: 'u1', name: 'U', userName: 'un' }, org: { id: 'org1' } })
+      }
+      if (target.endsWith('/alpha/billing/credits')) {
+        return okJson({
+          credits: { monthlyCredits: 30, purchasedCredits: 5, freeCredits: 2, planId: 'individual-pro' },
+          windowLimits: {
+            fiveHour: { used: 4, cap: 10, exceeded: false, resetAt: Date.now() + 3_600_000 },
+            weekly: { used: 10, cap: 100, exceeded: false, resetAt: Date.now() + 5 * 86_400_000 },
+          },
+        })
+      }
+      if (target.endsWith('/alpha/billing/subscriptions')) {
+        return okJson({
+          data: {
+            planId: 'individual-pro', status: 'active',
+            currentPeriodEnd: new Date(Date.now() + 20 * 86_400_000).toISOString(),
+            cancelAtPeriodEnd: false,
+          },
+        })
+      }
+      throw new Error(`unexpected URL ${target}`)
+    },
+  }
+}
+
+/** Poll status() until the background quota fetch lands (or the deadline). */
+async function settleQuota(mounted, predicate) {
+  const deadline = Date.now() + 2_000
+  let snap = null
+  while (Date.now() < deadline) {
+    snap = mounted.status().quota
+    if (snap && (!predicate || predicate(snap))) return snap
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  return snap
+}
+
+test('commandcode: quota rides status() from the /alpha endpoints', async () => {
+  await inScratchDir(async (dir) => {
+    const mod = await loadCommandCode(dir)
+    const relay = alphaRelay()
+    const route = { api: 'openai-completions', baseURL: 'https://api.commandcode.ai/provider/v1', models: [] }
+    const { mounted } = mountFor(mod, { route, relay })
+
+    const snap = await settleQuota(mounted, (q) => q.state === 'ok')
+
+    assert.ok(snap && snap.state === 'ok', 'the background quota fetch lands')
+    assert.equal(snap.balance.monthly, 30)
+    assert.equal(snap.balance.purchased, 5)
+    assert.equal(snap.plan.name, 'Pro', 'the plan maps through the known-plans table')
+    assert.equal(snap.plan.monthlyCredits, 30)
+    assert.ok(snap.windows.fiveHour && snap.windows.fiveHour.cap === 10)
+    assert.ok(snap.windows.weekly && snap.windows.weekly.cap === 100)
+    assert.ok(/^\d{4}-\d{2}-\d{2}T/.test(snap.windows.fiveHour.resetAt),
+      'epoch reset times reach the client as ISO strings')
+    assert.match(relay.calls[0], /\/alpha\/whoami$/)
+    assert.ok(relay.calls.some((u) => u.includes('/alpha/billing/subscriptions?orgId=org1')),
+      'the subscription lookup carries whoami\'s orgId')
+
+    // TTL: further status() calls within the window re-hit nothing.
+    const callsAfterFirst = relay.calls.length
+    mounted.status()
+    mounted.status()
+    assert.equal(relay.calls.length, callsAfterFirst, 'the TTL gates repeated fetches')
+  })
+})
+
+test('commandcode: quota without a configured route reports the reminder, not a crash', async () => {
+  await inScratchDir(async (dir) => {
+    const mod = await loadCommandCode(dir)
+    const relay = alphaRelay()
+    const { mounted } = mountFor(mod, { relay })
+    mounted.status()
+    const snap = await settleQuota(mounted, (q) => q.state === 'error')
+    assert.ok(snap && snap.state === 'error')
+    assert.match(snap.error, /commandcode 路由/, 'the error names the missing route')
+    assert.equal(relay.calls.filter((u) => u.includes('/alpha/')).length, 0,
+      'no /alpha call may go out without a route')
+  })
+})

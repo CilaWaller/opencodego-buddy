@@ -196,6 +196,12 @@ window.__ModuleLoader__.load({
       ccEmpty: '还没有 Command Code 模型数据，点右上角「立即刷新」拉取并探活。',
       ccLastRun: (at, ms) => `上次 ${at} · ${ms}`,
       ccRouteUnavailable: '未找到 commandcode 路由：请在 cordis.patch.yml 配置 baseURL 为 https://api.commandcode.ai/provider/v1 的供应商（或保留 commandcode 路由名）',
+      ccBalance: '余额',
+      ccFiveHour: '5 小时',
+      ccCreditUnit: '额度',
+      ccPlan: (name) => `套餐 ${name}`,
+      ccMonthlyUsed: (used, cap) => `已用 ${used} / ${cap}`,
+      ccWindowExceeded: '已用满',
       shareRefreshHint: '「立即刷新」与自动刷新同时覆盖 OpenCode Go 与 Command Code；NVIDIA 在其页单独探活。',
       // ── usage page ──────────────────────────────────────────────────────
       tabUsage: '用量',
@@ -367,6 +373,12 @@ window.__ModuleLoader__.load({
       ccEmpty: 'No Command Code model data yet. Click “Refresh now” to fetch and probe.',
       ccLastRun: (at, ms) => `Last ${at} · ${ms}`,
       ccRouteUnavailable: 'No commandcode route found — set a provider baseURL to https://api.commandcode.ai/provider/v1 in cordis.patch.yml (or keep the commandcode key)',
+      ccBalance: 'Balance',
+      ccFiveHour: '5 hours',
+      ccCreditUnit: 'credits',
+      ccPlan: (name) => `Plan ${name}`,
+      ccMonthlyUsed: (used, cap) => `used ${used} / ${cap}`,
+      ccWindowExceeded: 'exhausted',
       shareRefreshHint: '“Refresh now” and auto-refresh cover OpenCode Go and Command Code together; NVIDIA probes separately on its page.',
       // ── usage page ──────────────────────────────────────────────────────
       tabUsage: 'Usage',
@@ -1152,6 +1164,82 @@ window.__ModuleLoader__.load({
         ),
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: '10px', marginTop: '8px' } }, windows),
         data && data.error ? h('p', { className: 'ogr-hint', title: data.error }, data.error) : null,
+      )
+    }
+
+    /**
+     * Command Code's subscription balance, from the /alpha endpoints (see
+     * commandcode.js). Same card shapes as the OC block: one balance card in
+     * credits plus a card per live window. The monthly cap, when the plan is
+     * one of the known ones, is a community-mapped estimate — the card keeps
+     * the remaining-credits number as its headline and the estimate in the
+     * small print.
+     */
+    function ccQuotaSection(quota) {
+      if (!quota) return null
+      if (quota.state === 'error') {
+        return h('div', { className: 'ogr-sec' },
+          h('div', { className: 'ogr-secHead' },
+            h('span', { className: 'ogr-secLabel' }, T.quotaSectionTitle),
+          ),
+          h('p', { className: 'ogr-hint', title: quota.error }, quota.error),
+        )
+      }
+      const cards = []
+      const plan = quota.plan
+      const bal = quota.balance
+      if (bal && Number.isFinite(bal.monthly)) {
+        const cap = plan && Number.isFinite(plan.monthlyCredits) ? plan.monthlyCredits : null
+        const used = cap != null ? Math.max(0, cap - bal.monthly) : null
+        const pct = cap != null && cap > 0 ? Math.max(0, Math.min(100, (bal.monthly / cap) * 100)) : null
+        const reset = quotaUntil(plan && plan.currentPeriodEnd)
+        cards.push(h('div', { key: 'balance', className: 'ogr-entry', 'data-tone': quotaTone(pct) },
+          h('div', { className: 'ogr-balanceRow' },
+            h('span', { className: 'ogr-balance' }, bal.monthly),
+            h('span', { className: 'ogr-balanceUnit' }, T.ccCreditUnit),
+            h('span', { className: 'ogr-label', style: { marginLeft: 'auto' } }, T.ccBalance),
+            h('span', { className: 'ogr-meta' }, plan ? T.ccPlan(plan.name) : ''),
+          ),
+          h('span', { className: 'ogr-bar' },
+            h('span', { className: 'ogr-barFill', style: { width: pct === null ? '0%' : `${pct}%` } }),
+          ),
+          h('div', { className: 'ogr-creditRow' },
+            h('span', null, used != null && cap != null ? T.ccMonthlyUsed(used, cap) : (reset || T.noDataShort)),
+            h('span', null, reset || ''),
+          ),
+        ))
+      }
+      const windows = quota.windows
+      if (windows) {
+        for (const [key, label] of [['fiveHour', T.ccFiveHour], ['weekly', T.weekly]]) {
+          const w = windows[key]
+          if (!w) continue
+          const pct = w.cap > 0 ? Math.max(0, Math.min(100, ((w.cap - w.used) / w.cap) * 100)) : null
+          const tone = w.exceeded ? 'bad' : quotaTone(pct)
+          cards.push(h('div', { key, className: 'ogr-entry', 'data-tone': tone },
+            h('div', { className: 'ogr-balanceRow' },
+              h('span', { className: 'ogr-balance' }, pct === null ? '–' : Math.round(pct)),
+              h('span', { className: 'ogr-balanceUnit' }, '%'),
+              h('span', { className: 'ogr-label', style: { marginLeft: 'auto' } }, label),
+              h('span', { className: 'ogr-meta' }, w.exceeded ? T.ccWindowExceeded : ''),
+            ),
+            h('span', { className: 'ogr-bar' },
+              h('span', { className: 'ogr-barFill', style: { width: pct === null ? '0%' : `${pct}%` } }),
+            ),
+            h('div', { className: 'ogr-creditRow' },
+              h('span', null, `${w.used}/${w.cap}`),
+              h('span', null, quotaUntil(w.resetAt) || (w.exceeded ? T.resetSoon : '')),
+            ),
+          ))
+        }
+      }
+      if (cards.length === 0) return null
+      return h('div', { className: 'ogr-sec' },
+        h('div', { className: 'ogr-secHead' },
+          h('span', { className: 'ogr-secLabel' }, T.quotaSectionTitle),
+        ),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: '10px', marginTop: '8px' } }, cards),
+        quota.error ? h('p', { className: 'ogr-hint', title: quota.error }, quota.error) : null,
       )
     }
 
@@ -1962,6 +2050,8 @@ window.__ModuleLoader__.load({
                       t: snapshot.commandcode.counts && snapshot.commandcode.counts.total,
                       e: snapshot.commandcode.lastRun && snapshot.commandcode.lastRun.error,
                       re: snapshot.commandcode.routeError,
+                      // A refreshed quota snapshot must repaint the CC page.
+                      q: snapshot.commandcode.quota && snapshot.commandcode.quota.at,
                     }
                   : null,
               })
@@ -2375,6 +2465,7 @@ window.__ModuleLoader__.load({
         || { total: 0, ok: 0, dead: 0, slow: 0, excluded: 0, inConfig: 0 }
       const ccLastRun = ccSnap && ccSnap.lastRun ? ccSnap.lastRun : null
       const ccRouteError = ccSnap && ccSnap.routeError ? ccSnap.routeError : null
+      const ccQuotaSnap = ccSnap && ccSnap.quota ? ccSnap.quota : null
       const ccPage = h('div', null,
 
         ccLastRun && ccLastRun.error && !isCancelMessage(ccLastRun.error)
@@ -2413,6 +2504,11 @@ window.__ModuleLoader__.load({
               ))),
             ),
         ),
+
+        // CC's own subscription balance — the OC windows live on the log page,
+        // this page answers for the commandcode route only.
+        ccQuotaSection(ccQuotaSnap),
+
         ccLastRun && ccLastRun.at && !(ccLastRun.ok === false && isCancelMessage(ccLastRun.error))
           ? h('div', { className: 'ogr-summary', 'data-ok': ccLastRun.ok === false ? 'false' : 'true' },
             h('div', { className: 'ogr-sumtitle' }, T.lastRefresh),
