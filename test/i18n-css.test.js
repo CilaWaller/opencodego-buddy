@@ -127,8 +127,8 @@ test('css: every ogr-* class the pages use is defined in the style block', () =>
 test('css: multi-class className lists are checked word by word', () => {
   // A className is a list of rules, not one rule. The sweep above only ever
   // matched a value that is a single ogr-* word, so every element that
-  // carries two or more classes ('ogr-notice ogr-nvStatus',
-  // 'ogr-session-detail ogr-mono', 'ogr-btn ogr-btn-primary ogr-nvProbe', …)
+  // carries two or more classes ('ogr-session-detail ogr-mono',
+  // 'ogr-btn ogr-btn-primary ogr-nvProbe', …)
   // passed unchecked — half the page's styling was invisible to the suite.
   const defined = new Set([...definedClasses(cssBlock, 'ogr'), ...definedClasses(quotaCssBlock, 'ogq')])
   const used = new Set()
@@ -145,15 +145,15 @@ test('css: multi-class className lists are checked word by word', () => {
   assert.deepEqual(missing, [], `classes used but never styled: ${missing.join(', ')}`)
   // A commented-out rule must not pass as a definition: this is the shape of
   // the regression the word-by-word sweep exists to catch.
-  assert.ok(![...cssBlock.matchAll(/\/\*[\s\S]*?\*\//g)].some((m) => /\.ogr-nvStatus\{/.test(m[0])),
-    'the status-line rule is a real rule, not a comment')
+  assert.ok(![...cssBlock.matchAll(/\/\*[\s\S]*?\*\//g)].some((m) => /\.ogr-line\{/.test(m[0])),
+    'the log-line rule is a real rule, not a comment')
   // Both kinds of prefix are in scope, or one half of the page is unchecked.
   assert.ok([...used].some((k) => k.startsWith('ogq-')), 'the sidebar popover classes are swept')
   assert.ok([...defined].some((k) => k.startsWith('ogq-')), 'the quota rules are collected')
   // The multi-word case must not be theoretical: these are the elements the
   // old single-token sweep could never reach.
-  assert.ok(multiWord.size >= 4, `multi-class elements are swept (${multiWord.size} found)`)
-  assert.ok([...multiWord].some((v) => v === 'ogr-notice ogr-nvStatus'), 'the nvidia status line is covered')
+  assert.ok(multiWord.size >= 3, `multi-class elements are swept (${multiWord.size} found)`)
+  assert.ok([...multiWord].some((v) => v === 'ogr-session-detail ogr-mono'), 'the session detail line is covered')
   // A sweep that validates nothing would pass silently: the page dresses a
   // few hundred elements in close to a hundred distinct class names.
   assert.ok(used.size >= 60, `the sweep covers the page (${used.size} distinct class names)`)

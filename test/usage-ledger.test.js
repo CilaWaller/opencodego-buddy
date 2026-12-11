@@ -547,10 +547,12 @@ test('stream wrapper: a watched route is recorded; another provider is not', asy
     state: process.env.OPENCODEGO_BUDDY_STATE,
     usage: process.env.OPENCODEGO_BUDDY_USAGE_FILE,
     nv: process.env.NVIDIA_BUDDY_STATE,
+    cc: process.env.COMMANDCODE_BUDDY_STATE,
   }
   process.env.OPENCODEGO_BUDDY_STATE = join(dir, 'state.json')
   process.env.OPENCODEGO_BUDDY_USAGE_FILE = join(dir, 'usage.json')
   process.env.NVIDIA_BUDDY_STATE = join(dir, 'nv-state.json')
+  process.env.COMMANDCODE_BUDDY_STATE = join(dir, 'cc-state.json')
 
   try {
     const { apply } = await import('../index.js')
@@ -596,10 +598,12 @@ test('stream wrapper: a failed call is recorded as failed and still throws', asy
     state: process.env.OPENCODEGO_BUDDY_STATE,
     usage: process.env.OPENCODEGO_BUDDY_USAGE_FILE,
     nv: process.env.NVIDIA_BUDDY_STATE,
+    cc: process.env.COMMANDCODE_BUDDY_STATE,
   }
   process.env.OPENCODEGO_BUDDY_STATE = join(dir, 'state.json')
   process.env.OPENCODEGO_BUDDY_USAGE_FILE = join(dir, 'usage.json')
   process.env.NVIDIA_BUDDY_STATE = join(dir, 'nv-state.json')
+  process.env.COMMANDCODE_BUDDY_STATE = join(dir, 'cc-state.json')
 
   try {
     const { apply } = await import('../index.js')
@@ -632,10 +636,12 @@ test('stream wrapper: a non-iterable result passes through untouched', async () 
     state: process.env.OPENCODEGO_BUDDY_STATE,
     usage: process.env.OPENCODEGO_BUDDY_USAGE_FILE,
     nv: process.env.NVIDIA_BUDDY_STATE,
+    cc: process.env.COMMANDCODE_BUDDY_STATE,
   }
   process.env.OPENCODEGO_BUDDY_STATE = join(dir, 'state.json')
   process.env.OPENCODEGO_BUDDY_USAGE_FILE = join(dir, 'usage.json')
   process.env.NVIDIA_BUDDY_STATE = join(dir, 'nv-state.json')
+  process.env.COMMANDCODE_BUDDY_STATE = join(dir, 'cc-state.json')
 
   try {
     const { apply } = await import('../index.js')

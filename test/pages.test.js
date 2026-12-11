@@ -18,10 +18,10 @@ test('pages: five tabs, in the order of use', () => {
   assert.deepEqual(items.map((m) => m[1]), ['log', 'commandcode', 'nvidia', 'refresh', 'usage'])
   assert.deepEqual(items.map((m) => m[2]),
     ['tabLog', 'tabCommandcode', 'tabNvidia', 'tabRefresh', 'tabUsage'])
-  // Command Code carries the last usable count; the log/NVIDIA tabs do not.
+  // Every model page carries its last usable count on its tab.
+  assert.match(block, /\{ id: 'log', label: T\.tabLog, badge:/)
   assert.match(block, /\{ id: 'commandcode', label: T\.tabCommandcode, badge:/)
-  assert.doesNotMatch(block, /\{ id: 'log', label: T\.tabLog, badge:/)
-  assert.doesNotMatch(block, /\{ id: 'nvidia', label: T\.tabNvidia, badge:/)
+  assert.match(block, /\{ id: 'nvidia', label: T\.tabNvidia, badge:/)
 })
 
 test('pages: the log page opens first', () => {
@@ -600,7 +600,7 @@ test('polling: only the mounted tab asks the host, and unmounting stops it', asy
   // Mounting the probe page starts its own poller. (Its tick also reads the
   // ledger for the rate column, so the ledger count is not the usage page's
   // alone from here on — that is exactly why the sweep above is scoped.)
-  clickTab(root, 'NVIDIA')
+  clickTab(root, 'NV')
   await settle()
   runtime.assertClean('the nvidia page')
   const afterMount = counts['remote.nvprobe.status']
@@ -610,7 +610,7 @@ test('polling: only the mounted tab asks the host, and unmounting stops it', asy
 
   // Switching away unmounts it: the cleanup cancels the timer, so stepping
   // the clock produces no further calls — this is the whole guarantee.
-  clickTab(root, 'OpenCode Go')
+  clickTab(root, 'OC')
   await settle()
   runtime.assertClean('back on the log page')
   const afterUnmount = counts['remote.nvprobe.status']
@@ -628,7 +628,7 @@ test('polling: only the mounted tab asks the host, and unmounting stops it', asy
   flush(); await settle()
   const afterTick = counts['remote.ogrefresh.ledger']
   assert.ok(afterTick > ledgerMounts, 'the usage page keeps polling')
-  clickTab(root, 'OpenCode Go')
+  clickTab(root, 'OC')
   await settle()
   const ledgerUnmounted = counts['remote.ogrefresh.ledger']
   flush(); await settle()
@@ -655,7 +655,7 @@ test('nvidia page: the header probe button really probes, and refresh leaves the
 
   // Switching to the NVIDIA page swaps them: the probe takes the slot the
   // refresh pair occupied, and the pair is gone.
-  clickTab(root, 'NVIDIA')
+  clickTab(root, 'NV')
   await settle()
   runtime.assertClean('on the nvidia page')
   assert.ok(buttons().some((b) => includesText(b, '一键探活')), 'the header now offers the probe')
@@ -672,7 +672,7 @@ test('nvidia page: the header probe button really probes, and refresh leaves the
   // And the header button is wired, not decoration: the page publishes its
   // action through a ref, which is exactly the kind of plumbing that fails
   // silently — a click that does nothing looks like a working button.
-  clickTab(root, 'NVIDIA')
+  clickTab(root, 'NV')
   await settle()
   const probe = buttons().find((b) => includesText(b, '一键探活'))
   assert.ok(probe, 'the probe button is back in the header')

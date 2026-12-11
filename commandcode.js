@@ -43,6 +43,11 @@ import {
 export const CC_ROUTE = 'commandcode'
 /** Command Code's OpenAI-compatible endpoint; the route may override it. */
 const DEFAULT_BASE = 'https://api.commandcode.ai/provider/v1'
+
+/** URLs compare with the noise removed: case and a trailing slash. */
+function normalizeBase(url) {
+  return String(url ?? '').trim().replace(/\/+$/, '').toLowerCase()
+}
 /** Credential the route names; pi-ai has no built-in catalog for this route. */
 const DEFAULT_CREDENTIAL = 'COMMANDCODE_API_KEY'
 const PI_AI = '@deepseek-ai/dsh-llm-pi-ai'
@@ -71,9 +76,12 @@ const PROBE_TOKEN_PARAMS = ['max_completion_tokens', 'max_tokens']
 const PARAM_REJECTION_RE = /max_completion_tokens|max_tokens|unsupported (?:parameter|value|field)|unrecognized|unknown (?:parameter|field|argument)|invalid (?:parameter|param|field|argument)/i
 
 const STATE_VERSION = 1
-/** Where the catalog cache, verdicts and last run survive a restart. */
-const STATE_FILE = process.env.COMMANDCODE_BUDDY_STATE
-  || join(homedir(), '.dsh', 'commandcode-buddy-state.json')
+/** Where the catalog cache, verdicts and last run survive a restart. Resolved
+ *  per call so a test can retarget it via the env override after module load. */
+function stateFile() {
+  return process.env.COMMANDCODE_BUDDY_STATE
+    || join(homedir(), '.dsh', 'commandcode-buddy-state.json')
+}
 
 function now() {
   return new Date().toISOString()
@@ -106,7 +114,7 @@ function timeoutSignal(ms, extra) {
 
 function readPersistedState() {
   try {
-    const text = readFileSync(STATE_FILE, 'utf8')
+    const text = readFileSync(stateFile(), 'utf8')
     if (text.length > STATE_MAX_BYTES) return null
     const parsed = JSON.parse(text)
     if (!parsed || typeof parsed !== 'object') return null
@@ -170,9 +178,9 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
    * not fatal: the next run simply writes again.
    */
   function persistNow() {
-    const tmp = `${STATE_FILE}.tmp.${process.pid}`
+    const tmp = `${stateFile()}.tmp.${process.pid}`
     try {
-      mkdirSync(dirname(STATE_FILE), { recursive: true })
+      mkdirSync(dirname(stateFile()), { recursive: true })
       const body = JSON.stringify({
         v: STATE_VERSION,
         catalog: catalogCache,
@@ -185,18 +193,26 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
         advertised: lastAdvertised.slice(0, STATE_MAX_USABLE_IDS),
       })
       if (body.length > STATE_MAX_BYTES) {
-        pushLog('warn', `状态体积超过 ${STATE_MAX_BYTES} 字节，本次未写入 ${STATE_FILE}`)
+        pushLog('warn', `状态体积超过 ${STATE_MAX_BYTES} 字节，本次未写入 ${stateFile()}`)
         return
       }
       writeFileSync(tmp, body, 'utf8')
-      renameSync(tmp, STATE_FILE)
+      renameSync(tmp, stateFile())
     } catch (error) {
       try { unlinkSync(tmp) } catch { /* never written, or already renamed */ }
-      pushLog('warn', `状态持久化不可用（${STATE_FILE}）：${error?.message ?? error}`)
+      pushLog('warn', `状态持久化不可用（${stateFile()}）：${error?.message ?? error}`)
     }
   }
 
-  /** Locate the llm-pi-ai entry that carries the commandcode route. */
+  /**
+   * Locate the llm-pi-ai entry that carries the commandcode route.
+   *
+   * Identity is the provider URL, not the key name: any provider whose
+   * baseURL is the Command Code endpoint is this route whatever it is named.
+   * The `commandcode` key stays a fallback for existing configs that omit
+   * baseURL or point the named route at a mirror. Nothing matching means the
+   * route is not configured, and the caller says so with the URL to configure.
+   */
   function findRouteEntry() {
     if (!editor || typeof editor.configuration !== 'function') {
       throw new Error('configEditor 不可用，无法写入 Command Code 模型目录')
@@ -210,13 +226,17 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
       if (!name || !(name === PI_AI || String(name).includes('dsh-llm-pi-ai'))) continue
       const current = { ...(inherited ?? {}), ...(override ?? {}) }
       const providers = current.providers && typeof current.providers === 'object' ? current.providers : {}
+      const byUrl = Object.entries(providers).find(([, value]) =>
+        value && typeof value === 'object'
+        && normalizeBase(value.baseURL) === normalizeBase(DEFAULT_BASE))
+      if (byUrl) return { entry, route: byUrl[1], routeKey: byUrl[0] }
       if (providers[CC_ROUTE] && typeof providers[CC_ROUTE] === 'object') {
-        return { entry, route: providers[CC_ROUTE] }
+        return { entry, route: providers[CC_ROUTE], routeKey: CC_ROUTE }
       }
       if (!withoutRoute) withoutRoute = entry
     }
     if (withoutRoute) {
-      throw new Error('llm-pi-ai 已找到，但缺少 commandcode 路由配置；请先在 cordis.patch.yml 中配置该路由')
+      throw new Error(`llm-pi-ai 已找到，但缺少 commandcode 路由：请把供应商的 baseURL 配置为 ${DEFAULT_BASE}（或保留 commandcode 路由名）`)
     }
     throw new Error(`找不到 llm-pi-ai 插件；已扫描：${seen.slice(0, 12).join(', ')}`)
   }
@@ -412,7 +432,7 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
 
   /** Write the kept ids into the route; returns the diff. */
   async function writeCatalog(ids, advertised) {
-    const { entry, route } = findRouteEntry()
+    const { entry, route, routeKey } = findRouteEntry()
     const existing = Array.isArray(route.models) ? route.models : []
     const oldById = new Map()
     for (const item of existing) {
@@ -457,10 +477,10 @@ export function mountCommandCode(ctx, { relay, version = '0.0.0', log, editRoute
           ...(inherited && typeof inherited.providers === 'object' ? inherited.providers : {}),
           ...(base.providers && typeof base.providers === 'object' ? base.providers : {}),
         }
-        const currentRoute = providers[CC_ROUTE] && typeof providers[CC_ROUTE] === 'object' ? providers[CC_ROUTE] : {}
+        const currentRoute = providers[routeKey] && typeof providers[routeKey] === 'object' ? providers[routeKey] : {}
         return {
           ...base,
-          providers: { ...providers, [CC_ROUTE]: { ...currentRoute, api, baseURL, models } },
+          providers: { ...providers, [routeKey]: { ...currentRoute, api, baseURL, models } },
         }
       })
     }

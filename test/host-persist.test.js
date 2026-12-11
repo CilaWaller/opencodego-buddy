@@ -13,6 +13,21 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+test('persist: state paths resolve per call, so tests cannot pollute the real files', () => {
+  // The import-time freeze (`const STATE_FILE = process.env…`) made every
+  // probe-writing test write ~/.dsh/<route>-buddy-state.json: an env override
+  // set after the import could not reach the frozen constant, so test verdicts
+  // (fake ids, 401 error rows) surfaced in the real panel with no user action.
+  // A regression to that pattern re-opens the hole — fail loudly instead.
+  for (const file of ['index.js', 'nvidia.js', 'commandcode.js']) {
+    const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
+    assert.doesNotMatch(source, /const STATE_FILE\s*=/, `${file}: STATE_FILE frozen at import`)
+    assert.match(source, /function stateFile\(\)/, `${file}: the state path is a per-call function`)
+    assert.match(source, /stateFile\(\)/, `${file}: reads and writes go through stateFile()`)
+  }
+})
+
+
 function fakeCtx(services) {
   const listeners = {}
   const cleanup = []
@@ -50,11 +65,13 @@ async function inScratchDir(fn) {
     state: process.env.OPENCODEGO_BUDDY_STATE,
     usage: process.env.OPENCODEGO_BUDDY_USAGE_FILE,
     nv: process.env.NVIDIA_BUDDY_STATE,
+    cc: process.env.COMMANDCODE_BUDDY_STATE,
     dsh: process.env.DSH_INSTALL_DIR,
   }
   process.env.OPENCODEGO_BUDDY_STATE = join(dir, 'state.json')
   process.env.OPENCODEGO_BUDDY_USAGE_FILE = join(dir, 'usage.json')
   process.env.NVIDIA_BUDDY_STATE = join(dir, 'nv-state.json')
+  process.env.COMMANDCODE_BUDDY_STATE = join(dir, 'cc-state.json')
   delete process.env.DSH_INSTALL_DIR
   try {
     return await fn(dir)
@@ -80,14 +97,13 @@ async function settlePersist(extra = 0) {
 }
 
 // ── the sticky breaker (fix 5) ─────────────────────────────────────────────
-// The recovery case lives in host-persist-recovery.test.js: it must bend
-// STATE_FILE before the first import, and this file's module already resolved
-// a healthy path.
+// The recovery case lives in host-persist-recovery.test.js: the state path is
+// resolved per call now, so bending the env before the mount is enough.
 
 test('persist: the temp name carries the pid and a healthy write leaves no litter', async () => {
   await inScratchDir(async (dir) => {
     const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
-    assert.match(source, /const tmp = `\$\{STATE_FILE\}\.tmp\.\$\{process\.pid\}`/)
+    assert.match(source, /const tmp = `\$\{stateFile\(\)\}\.tmp\.\$\{process\.pid\}`/)
     // …and a tmp file that rename never consumed must not linger.
     assert.match(source, /try \{ unlinkSync\(tmp\) \}/)
 

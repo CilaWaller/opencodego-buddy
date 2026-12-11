@@ -9,9 +9,9 @@
  * configEditor". Each case therefore mounts the module, runs one or two
  * passes, and inspects the resulting override.
  *
- * `STATE_FILE` is resolved at module load, so every case gets a fresh module
- * instance (cache-busting query) and a fresh temp directory: otherwise one
- * case's cache would silently decide another case's probe plan.
+ * The state path is resolved per call now, but each case still gets a fresh
+ * module instance (cache-busting query) and a fresh temp directory, so one
+ * case's in-memory cache cannot silently decide another case's probe plan.
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -30,19 +30,16 @@ let caseSeq = 0
 
 /**
  * Load a pristine copy of `commandcode.js` with a state file inside `dir`.
- * A query string makes Node evaluate the module again, which re-reads
- * `COMMANDCODE_BUDDY_STATE` — the only way to give each case its own cache.
+ * A query string makes Node evaluate the module again, which gives each case
+ * its own in-memory cache. The state path itself is resolved per call now, so
+ * the env override must stay in force for the whole case: cases run
+ * sequentially and each one re-points it at its own fresh directory, so the
+ * last case's leftover value is harmless.
  */
 async function loadCommandCode(dir) {
-  const prev = process.env.COMMANDCODE_BUDDY_STATE
   process.env.COMMANDCODE_BUDDY_STATE = join(dir, STATE_NAME)
-  try {
-    caseSeq += 1
-    return await import(`../commandcode.js?commandcode-case=${caseSeq}`)
-  } finally {
-    if (prev === undefined) delete process.env.COMMANDCODE_BUDDY_STATE
-    else process.env.COMMANDCODE_BUDDY_STATE = prev
-  }
+  caseSeq += 1
+  return import(`../commandcode.js?commandcode-case=${caseSeq}`)
 }
 
 /** Run `fn` with a throwaway directory, always cleaned up (state file included). */
@@ -629,5 +626,47 @@ test('commandcode: the mount exposes exactly run/status/abort/dispose', async ()
     for (const name of ['run', 'status', 'abort', 'dispose']) {
       assert.equal(typeof mounted[name], 'function', `mounted.${name} missing`)
     }
+  })
+})
+
+// ── adaptive route discovery (by URL, not by name) ─────────────────────────
+
+test('commandcode: the route is identified by baseURL, not by the provider key', async () => {
+  await inScratchDir(async (dir) => {
+    const mod = await loadCommandCode(dir)
+    const relay = fakeRelay({
+      models: [{ id: 'cc/rename-ok', name: 'Renamed OK' }],
+      probe: () => response(200, { choices: [] }),
+    })
+    const { state, mounted } = mountFor(mod, {
+      others: {
+        'my-cc-gateway': {
+          api: 'openai-completions',
+          baseURL: 'https://api.commandcode.ai/provider/v1',
+          models: [],
+        },
+      },
+      relay,
+    })
+
+    const result = await mounted.run({ trigger: 'test', force: true })
+
+    assert.equal(result.ok, true)
+    assert.equal(state.editCalls, 1)
+    const written = state.override.providers['my-cc-gateway']
+    assert.deepEqual(written.models.map((m) => m.id), ['cc/rename-ok'],
+      'the write lands under the key the URL match discovered')
+  })
+})
+
+test('commandcode: an unconfigured route names the baseURL to configure', async () => {
+  await inScratchDir(async (dir) => {
+    const mod = await loadCommandCode(dir)
+    const { mounted } = mountFor(mod, {
+      others: { 'opencode-go': { baseURL: 'https://opencode.ai/zen/go/v1' } },
+    })
+    const snap = await mounted.status()
+    assert.match(snap.routeError, /api\.commandcode\.ai\/provider\/v1/,
+      'the reminder carries the canonical URL')
   })
 })

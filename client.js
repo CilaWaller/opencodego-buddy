@@ -70,9 +70,8 @@ window.__ModuleLoader__.load({
       title: '模型目录刷新',
       tabsLabel: '页面切换',
       tabRefresh: '刷新',
-      tabLog: 'OpenCode Go',
+      tabLog: 'OC',
       tabLogSection: '刷新日志',
-      subtitle: '保持 OpenCode Go 模型目录新鲜、可用',
       statusReady: '目录已就绪',
       statusIdle: '待命',
       statusWorking: '正在刷新目录',
@@ -91,6 +90,7 @@ window.__ModuleLoader__.load({
       agoHours: (n) => `${n} 小时前`,
       agoDays: (n) => `${n} 天前`,
       progressOf: (done, total) => `${done}/${total}`,
+      progressLabel: '刷新进度',
       fastModel: (name, tps) => `最快 ${name} · ${tps} tok/s`,
       nextFireTitle: '下次自动刷新',
       refreshNow: '立即刷新',
@@ -134,9 +134,9 @@ window.__ModuleLoader__.load({
       resultMeta: (at, count, ms) => `${at} · ${count} 个模型 · ${ms} ms`,
       ogEmpty: '还没有模型数据，点右上角「立即刷新」拉取并探活。',
       ogIdle: '显示上次刷新的模型状态；刷新时自动发现新模型。',
-      ogSummary: (ok, total, inConfig) => `可用 ${ok} / ${total} 个模型，已写入目录 ${inConfig} 个`,
       ogLastRun: (at, ms) => `上次 ${at} · ${ms}`,
       ogStateOk: '可用',
+      ogStateOkFree: '可用/免费',
       ogStateDead: '不可用',
       ogStateSlow: '不稳定',
       ogStateExcluded: '已排除',
@@ -147,7 +147,7 @@ window.__ModuleLoader__.load({
       ogColMs: '延迟 (ms)',
       ogInCatalog: '在目录',
       ogNotInCatalog: '未写入',
-      ogRouteUnavailable: '无法读取 opencode-go 路由配置',
+      ogRouteUnavailable: '未找到 opencode-go 路由：请在 cordis.patch.yml 配置 baseURL 为 https://opencode.ai/zen/go/v1 的供应商（或保留 opencode-go 路由名）',
       rolling: '滚动',
       weekly: '每周',
       monthly: '每月',
@@ -169,8 +169,7 @@ window.__ModuleLoader__.load({
         { v: 7, label: '日', full: '星期日' },
       ],
       // ── NVIDIA tab ──────────────────────────────────────────────────────
-      tabNvidia: 'NVIDIA',
-      nvSubtitle: '探活 nvidia 路由的全部模型，写入可用的那些',
+      tabNvidia: 'NV',
       nvColModel: '模型',
       nvColState: '状态',
       nvColMs: '延迟',
@@ -182,32 +181,24 @@ window.__ModuleLoader__.load({
       nvProbeNow: '一键探活',
       nvProbingShort: '探活中…',
       nvProbeHint: '探活全部模型并把可用的写回目录',
-      nvListing: '正在读取模型列表…',
-      nvProbing: (done, total) => `探活中 ${done}/${total}`,
-      nvIdle: '点击「一键探活」开始',
-      nvSummary: (ok, total, inCatalog) => `${ok}/${total} 可用 · 目录中 ${inCatalog} 个`,
       nvLastRun: (at, elapsed) => `${at} · 用时 ${elapsed}`,
-      nvRouteUnavailable: '未找到 nvidia 路由，请先在 cordis.patch.yml 中配置',
+      nvRouteUnavailable: '未找到 nvidia 路由：请在 cordis.patch.yml 配置 baseURL 为 https://integrate.api.nvidia.com/v1 的供应商（或保留 nvidia 路由名）',
       nvEmpty: '还没有探活结果',
       nvColSpeed: '测速',
       nvSpeedTip: '来自真实会话的历史解码速度（tok/s）；— 表示暂无样本。',
       // ── Command Code tab ────────────────────────────────────────────────
-      tabCommandcode: 'Command Code',
-      ccSubtitle: '探活 commandcode 路由，写入可用模型；与 OpenCode Go 共用刷新与计划',
+      tabCommandcode: 'CC',
       ccColModel: '模型',
       ccColState: '状态',
       ccColMs: '延迟 (ms)',
       ccInCatalog: '在目录',
       ccNotInCatalog: '未写入',
       ccEmpty: '还没有 Command Code 模型数据，点右上角「立即刷新」拉取并探活。',
-      ccIdle: '显示上次刷新的 Command Code 模型状态；刷新时自动发现新模型。',
-      ccSummary: (ok, total, inConfig) => `可用 ${ok} / ${total} 个模型，已写入目录 ${inConfig} 个`,
       ccLastRun: (at, ms) => `上次 ${at} · ${ms}`,
-      ccRouteUnavailable: '无法读取 commandcode 路由配置；请先在 cordis.patch.yml 中配置该路由',
+      ccRouteUnavailable: '未找到 commandcode 路由：请在 cordis.patch.yml 配置 baseURL 为 https://api.commandcode.ai/provider/v1 的供应商（或保留 commandcode 路由名）',
       shareRefreshHint: '「立即刷新」与自动刷新同时覆盖 OpenCode Go 与 Command Code；NVIDIA 在其页单独探活。',
       // ── usage page ──────────────────────────────────────────────────────
       tabUsage: '用量',
-      usageSubtitle: '三个路由的真实对话用量与实测速度',
       usageRange: (today, all) => `今日 ${today} 次 · 累计 ${all} 次`,
       usageRouteTitle: '按路由',
       usageStatTokens: '今日 token',
@@ -250,9 +241,8 @@ window.__ModuleLoader__.load({
       title: 'Catalog refresh',
       tabsLabel: 'Sections',
       tabRefresh: 'Refresh',
-      tabLog: 'OpenCode Go',
+      tabLog: 'OC',
       tabLogSection: 'Refresh log',
-      subtitle: 'Keep your OpenCode Go model catalog fresh and usable',
       statusReady: 'Catalog ready',
       statusIdle: 'Idle',
       statusWorking: 'Refreshing catalog',
@@ -271,6 +261,7 @@ window.__ModuleLoader__.load({
       agoHours: (n) => `${n}h ago`,
       agoDays: (n) => `${n}d ago`,
       progressOf: (done, total) => `${done}/${total}`,
+      progressLabel: 'Refresh progress',
       fastModel: (name, tps) => `fastest ${name} · ${tps} tok/s`,
       nextFireTitle: 'Next auto refresh',
       refreshNow: 'Refresh now',
@@ -314,9 +305,9 @@ window.__ModuleLoader__.load({
       resultMeta: (at, count, ms) => `${at} · ${count} models · ${ms} ms`,
       ogEmpty: 'No model data yet. Click “Refresh now” to fetch and probe.',
       ogIdle: 'Shows the last refresh’s model states; new models are discovered on refresh.',
-      ogSummary: (ok, total, inConfig) => `${ok} / ${total} usable · ${inConfig} written to catalog`,
       ogLastRun: (at, ms) => `Last ${at} · ${ms}`,
       ogStateOk: 'Usable',
+      ogStateOkFree: 'Usable · free',
       ogStateDead: 'Unavailable',
       ogStateSlow: 'Unstable',
       ogStateExcluded: 'Excluded',
@@ -327,7 +318,7 @@ window.__ModuleLoader__.load({
       ogColMs: 'Latency (ms)',
       ogInCatalog: 'In catalog',
       ogNotInCatalog: 'Not written',
-      ogRouteUnavailable: 'Unable to read opencode-go route config',
+      ogRouteUnavailable: 'No opencode-go route found — set a provider baseURL to https://opencode.ai/zen/go/v1 in cordis.patch.yml (or keep the opencode-go key)',
       rolling: 'Rolling',
       weekly: 'Weekly',
       monthly: 'Monthly',
@@ -349,8 +340,7 @@ window.__ModuleLoader__.load({
         { v: 7, label: 'S', full: 'Sunday' },
       ],
       // ── NVIDIA tab ──────────────────────────────────────────────────────
-      tabNvidia: 'NVIDIA',
-      nvSubtitle: 'Probe every model on the nvidia route and write the usable ones',
+      tabNvidia: 'NV',
       nvColModel: 'Model',
       nvColState: 'State',
       nvColMs: 'Latency',
@@ -362,32 +352,24 @@ window.__ModuleLoader__.load({
       nvProbeNow: 'Probe all',
       nvProbingShort: 'Probing…',
       nvProbeHint: 'Probe every model and write the usable ones back',
-      nvListing: 'Reading the model list…',
-      nvProbing: (done, total) => `Probing ${done}/${total}`,
-      nvIdle: 'Click “Probe all” to start',
-      nvSummary: (ok, total, inCatalog) => `${ok}/${total} usable · ${inCatalog} in catalog`,
       nvLastRun: (at, elapsed) => `${at} · ${elapsed}`,
-      nvRouteUnavailable: 'No nvidia route found — configure it in cordis.patch.yml first',
+      nvRouteUnavailable: 'No nvidia route found — set a provider baseURL to https://integrate.api.nvidia.com/v1 in cordis.patch.yml (or keep the nvidia key)',
       nvEmpty: 'No probe results yet',
       nvColSpeed: 'Speed',
       nvSpeedTip: 'Historical decode rate (tok/s) from real conversations; — means no sample yet.',
       // ── Command Code tab ────────────────────────────────────────────────
-      tabCommandcode: 'Command Code',
-      ccSubtitle: 'Probe the commandcode route and write the usable models; shares refresh and schedule with OpenCode Go',
+      tabCommandcode: 'CC',
       ccColModel: 'Model',
       ccColState: 'State',
       ccColMs: 'Latency (ms)',
       ccInCatalog: 'In catalog',
       ccNotInCatalog: 'not in catalog',
       ccEmpty: 'No Command Code model data yet. Click “Refresh now” to fetch and probe.',
-      ccIdle: 'Shows Command Code states from the last refresh; new models are discovered on refresh.',
-      ccSummary: (ok, total, inConfig) => `${ok} / ${total} usable · ${inConfig} written to catalog`,
       ccLastRun: (at, ms) => `Last ${at} · ${ms}`,
-      ccRouteUnavailable: 'Unable to read the commandcode route config — configure it in cordis.patch.yml first',
+      ccRouteUnavailable: 'No commandcode route found — set a provider baseURL to https://api.commandcode.ai/provider/v1 in cordis.patch.yml (or keep the commandcode key)',
       shareRefreshHint: '“Refresh now” and auto-refresh cover OpenCode Go and Command Code together; NVIDIA probes separately on its page.',
       // ── usage page ──────────────────────────────────────────────────────
       tabUsage: 'Usage',
-      usageSubtitle: 'Real conversation usage and measured speed on all three routes',
       usageRange: (today, all) => `${today} today · ${all} all time`,
       usageRouteTitle: 'By route',
       usageStatTokens: 'Tokens today',
@@ -653,6 +635,17 @@ window.__ModuleLoader__.load({
 .ogr-headText{flex-direction:column;flex:1;gap:6px;min-width:220px;display:flex}
 .ogr-name{color:var(--dsw-alias-label-primary);font-size:15px;font-weight:600;line-height:22px;margin:0}
 .ogr-desc{color:var(--dsw-alias-label-tertiary);font-size:13px;line-height:20px;margin:0;min-height:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* While work runs, this same line carries the live status. It is the one line
+   that is on screen whichever tab is open, so the status does not need to be
+   repeated inside every page. */
+.ogr-desc[data-busy='1']{color:var(--dsw-alias-label-primary);font-weight:500}
+/* The track is always mounted with an empty fill when idle, so a refresh
+   changes the colour of the bar and never the height of the header. */
+.ogr-progress{position:relative;height:3px;margin-top:4px;border-radius:999px;background:var(--dsw-alias-bg-layer-3);overflow:hidden}
+.ogr-progressFill{display:block;height:100%;width:0;border-radius:999px;background:var(--og-accent);transition:width .25s ease}
+.ogr-progress[data-active='0'] .ogr-progressFill{background:transparent}
+.ogr-progress[data-indeterminate='1'] .ogr-progressFill{width:35%;animation:ogr-progress-slide 1.15s ease-in-out infinite}
+@keyframes ogr-progress-slide{0%{margin-left:0}50%{margin-left:65%}100%{margin-left:0}}
 /* A clamped one-line status keeps the card header the same height on every
    tab: switching pages swaps text, never layout. */
 .ogr-headText .ogr-statusLine{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -681,9 +674,11 @@ window.__ModuleLoader__.load({
 .ogr-tab[data-active='1'] .ogr-tabBadge{background:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary)}
 .ogr-tabPanel{padding-top:12px}
 .ogr-notice{min-height:18px;margin:0 0 8px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
-.ogr-nvStatus{margin:0;min-width:0;flex:1 1 180px}
 .ogr-notice[data-tone='error']{color:var(--og-bad)}
 .ogr-progress{height:3px;margin-top:6px;border-radius:999px;background:var(--dsw-alias-border-l2);overflow:hidden}
+/* Idle track paints nothing: it read as a stray thick rule under the header.
+   The height stays so the locked header does not jump when a run starts. */
+.ogr-progress[data-active='0']{background:transparent}
 /* Header progress: beside the status text, visible from any tab. */
 .ogr-headProgress{display:inline-flex;align-items:center;gap:8px;min-width:120px}
 .ogr-headProgress .ogr-progress{flex:1;min-width:60px;margin-top:0}
@@ -740,8 +735,6 @@ window.__ModuleLoader__.load({
 .ogr-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all}
 .ogr-session-detail{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px;margin-top:2px}
 /* ── NVIDIA tab: one button, verdicts, latency ───────────────────────── */
-.ogr-nvAction{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
-.ogr-nvStatus{margin:0;min-width:0;flex:1 1 180px}
 .ogr-nvStats{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
 .ogr-nvStat{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;font-size:12px;line-height:18px;padding:2px 9px;border-radius:999px;border:.5px solid transparent;font-variant-numeric:tabular-nums}
 .ogr-nvStat[data-tone='ok']{color:var(--og-good);background:color-mix(in srgb,var(--og-good) 12%,transparent);border-color:color-mix(in srgb,var(--og-good) 32%,transparent)}
@@ -872,7 +865,8 @@ window.__ModuleLoader__.load({
 /* ── three-row detail (popover + Settings block) ─────────────────────── */
 .ogq-row{margin-top:12px}
 /* label never wraps: a 2-char Chinese label must stay on one line even in the
-   narrow sidebar; the value sits right, the reset line goes below the bar. */
+   narrow sidebar; the reset countdown sits right after the label, the value
+   sits at the far right. */
 .ogq-line{display:flex;align-items:baseline;justify-content:space-between;gap:8px;line-height:18px;font-size:12.5px}
 .ogq-label{flex:none;white-space:nowrap;color:var(--dsw-alias-label-secondary)}
 .ogq-value{flex:none;margin-left:auto;font-weight:600;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary)}
@@ -881,8 +875,8 @@ window.__ModuleLoader__.load({
 .ogq-row[data-tone='warn'] .ogq-fill{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,var(--dsw-alias-brand-primary)) 58%,var(--dsw-alias-bg-layer-2))}
 .ogq-row[data-tone='bad'] .ogq-fill{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,var(--dsw-alias-brand-primary)) 58%,var(--dsw-alias-bg-layer-2))}
 .ogq-row[data-tone='none'] .ogq-fill{background:var(--dsw-alias-bg-layer-3)}
-/* Reset text gets its own full-width line so it is never truncated. */
-.ogq-reset{margin-top:3px;font-size:10px;line-height:14px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}
+/* Reset text rides the label line, in the muted tertiary tone. */
+.ogq-reset{font-size:10px;line-height:14px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}
 .ogq-err{margin-top:7px;font-size:10px;line-height:13px;color:var(--dsw-alias-state-error-primary,var(--dsw-alias-label-primary));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* ── one-line status light (sidebar footer) ──────────────────────────── */
 /* A small rounded rectangle split into three equal segments, one per window
@@ -1044,9 +1038,11 @@ window.__ModuleLoader__.load({
         const tip = w.found
           ? T.quotaTip(T[key], usedText, text, fmtTime(w.resetsAt) || T.unknown)
           : T.noData(T[key])
+        const resetInline = resetText || (w.found ? T.unknown : T.noDataShort)
         return h('div', { key, className: 'ogq-row', 'data-tone': tone, title: tip },
           h('div', { className: 'ogq-line' },
             h('span', { className: 'ogq-label' }, T[key]),
+            h('span', { className: 'ogq-reset' }, resetInline),
             h('span', { className: 'ogq-value' }, text),
           ),
           h('div', { className: 'ogq-track' },
@@ -1055,7 +1051,6 @@ window.__ModuleLoader__.load({
               style: { width: pct === null ? '0%' : `${pct}%` },
             }),
           ),
-          h('div', { className: 'ogq-reset' }, resetText || (w.found ? T.unknown : T.noDataShort)),
         )
       })
       const hasData = !!(data && data.windows
@@ -1135,17 +1130,18 @@ window.__ModuleLoader__.load({
         const pct = Number.isFinite(w.remainingPercent)
           ? Math.max(0, Math.min(100, w.remainingPercent)) : null
         const tone = quotaTone(pct)
+        const resetInline = quotaUntil(w.resetsAt) || (w.found ? T.unknown : T.noDataShort)
         return h('div', { key, className: 'ogr-entry', 'data-tone': tone },
           h('div', { className: 'ogr-balanceRow' },
             h('span', { className: 'ogr-balance' }, pct === null ? '–' : `${Math.round(pct)}`),
             h('span', { className: 'ogr-balanceUnit' }, '%'),
             h('span', { className: 'ogr-label', style: { marginLeft: 'auto' } }, T[key]),
+            h('span', { className: 'ogr-meta' }, resetInline),
           ),
           h('span', { className: 'ogr-bar' },
             h('span', { className: 'ogr-barFill', style: { width: pct === null ? '0%' : `${pct}%` } }),
           ),
           h('div', { className: 'ogr-creditRow' },
-            h('span', null, quotaUntil(w.resetsAt) || (w.found ? T.unknown : T.noDataShort)),
             h('span', null, w.found ? `${T.quotaTitle}` : T.noDataShort),
           ),
         )
@@ -1257,8 +1253,14 @@ window.__ModuleLoader__.load({
       excluded: () => T.ogStateExcluded,
       unknown: () => T.ogStateUnknown,
     }
-    function OgBadge({ kind }) {
-      const label = OG_LABEL[kind] ? OG_LABEL[kind]() : T.ogStateUnknown
+    function OgBadge({ kind, id }) {
+      // A free-tier model says so right on its badge: the `:free` / `-free`
+      // suffix is the two routes' shared marker for zero-cost models.
+      const free = (kind === 'ok' || kind === 'carried')
+        && /(:free|-free)$/i.test(String(id || ''))
+      const label = free
+        ? T.ogStateOkFree
+        : OG_LABEL[kind] ? OG_LABEL[kind]() : T.ogStateUnknown
       return h('span', { className: 'ogr-nvBadge', 'data-tone': OG_TONE[kind] || 'none' }, label)
     }
 
@@ -1391,6 +1393,7 @@ window.__ModuleLoader__.load({
           total: busyNow && progress ? progress.total : null,
           ok: counts.ok,
           totalModels: counts.total,
+          err: error || data.routeError || null,
         }
         const before = lastReport.current
         const changed = !before
@@ -1398,34 +1401,15 @@ window.__ModuleLoader__.load({
           || before.done !== report.done
           || before.ok !== report.ok
           || before.totalModels !== report.totalModels
+          || before.err !== report.err
         lastReport.current = report
         if (changed) onBusy(report)
         return undefined
       })
 
-      const statusText = data.routeError
-        ? data.routeError
-        : error
-          ? error
-          : busyNow
-            ? (progress && progress.total > 0
-              ? T.nvProbing(progress.done, progress.total)
-              : T.nvListing)
-            : lastRun && !lastRun.error && counts.total > 0
-              ? T.nvSummary(counts.ok, counts.total, counts.inConfig)
-              : T.nvIdle
-
       return h('div', null,
-        // The probe button moved up to the card header, where the log page's
-        // refresh button already is. What stays here is the answer the button
-        // produces: progress while it runs, the verdict summary once it is done.
-        h('div', { className: 'ogr-nvAction' },
-          h('span', {
-            className: 'ogr-notice ogr-nvStatus',
-            'data-tone': error || data.routeError ? 'error' : undefined,
-          }, statusText),
-        ),
-
+        // Errors report to the card header line (see onNvReport); this page
+        // keeps only the last run's own failure record, like the other pages.
         lastRun && lastRun.error
           ? h('div', { className: 'ogr-result-error', style: { marginTop: '8px' } }, lastRun.error)
           : null,
@@ -1911,6 +1895,10 @@ window.__ModuleLoader__.load({
       const nvAct = useRef(null)
       const [nvBusy, setNvBusy] = useState(false)
       const [nvProgress, setNvProgress] = useState(null)
+      /** Usable-model count the NVIDIA page reports; rides the tab badge. */
+      const [nvOkCount, setNvOkCount] = useState(0)
+      /** Route or poll error the NVIDIA page reports; shows on the header line. */
+      const [nvErr, setNvErr] = useState('')
       /** Measured decode rate per OG model id, from the local usage ledger. */
       const [ogSpeeds, setOgSpeeds] = useState({})
       /** Measured decode rate per Command Code model id. */
@@ -1920,6 +1908,8 @@ window.__ModuleLoader__.load({
         if (!report || typeof report !== 'object') return
         setNvBusy(report.busy === true)
         setNvProgress(report.busy && report.total > 0 ? { done: report.done, total: report.total } : null)
+        setNvOkCount(Number(report.ok) || 0)
+        setNvErr(report.err || '')
       }
 
       const logRef = useRef(null)
@@ -2165,9 +2155,6 @@ window.__ModuleLoader__.load({
       const stateText = status.running
         ? T.statusWorking
         : result ? (result.ok === false ? T.statusFailed : T.statusReady) : T.statusIdle
-      const progressPct = status.running && progress && progress.total > 0
-        ? Math.max(0, Math.min(100, (progress.done / progress.total) * 100))
-        : null
       const session = status.session
 
       // CodeArts-style segmented tabs; one card, one active panel at a time. The
@@ -2175,13 +2162,17 @@ window.__ModuleLoader__.load({
       // route kept by the same refresh, what is alive, how it is kept alive,
       // what it all cost. A badge carries each page's one-line answer onto the
       // tab itself, so switching is not the only way to know.
+      // Each model page's usable count rides its tab: OG from this same
+      // status poll, CC from the commandcode section of it, NV from the
+      // page's own report (its data never crosses ogrefresh.status()).
+      const ogOkBadge = status.counts ? Number(status.counts.ok) || 0 : 0
       const ccOkBadge = status.commandcode && status.commandcode.counts
         ? Number(status.commandcode.counts.ok) || 0
         : 0
       const tabItems = [
-        { id: 'log', label: T.tabLog },
+        { id: 'log', label: T.tabLog, badge: ogOkBadge || null },
         { id: 'commandcode', label: T.tabCommandcode, badge: ccOkBadge || null },
-        { id: 'nvidia', label: T.tabNvidia },
+        { id: 'nvidia', label: T.tabNvidia, badge: nvOkCount || null },
         { id: 'refresh', label: T.tabRefresh },
         { id: 'usage', label: T.tabUsage },
       ]
@@ -2278,25 +2269,8 @@ window.__ModuleLoader__.load({
       const ogCounts = status.counts || { total: 0, ok: 0, dead: 0, slow: 0, excluded: 0, inConfig: 0 }
       const ogLastRun = status.lastRun || null
       const ogRouteError = status.routeError || null
-      const ogStatusText = ogRouteError
-        ? ogRouteError
-        : error
-          ? error
-          : status.running
-            ? (progress && progress.total > 0 ? T.probed(progress.done, progress.total) : T.refreshing)
-            : ogLastRun && ogLastRun.error && !isCancelMessage(ogLastRun.error)
-              ? T.failed(ogLastRun.error)
-              : ogLastRun && !ogLastRun.error && ogCounts.total > 0
-                ? T.ogSummary(ogCounts.ok, ogCounts.total, ogCounts.inConfig)
-                : T.ogIdle
 
       const logPage = h('div', null,
-        h('div', { className: 'ogr-nvAction' },
-          h('span', {
-            className: 'ogr-notice ogr-nvStatus',
-            'data-tone': error || ogRouteError ? 'error' : undefined,
-          }, ogStatusText),
-        ),
 
         ogLastRun && ogLastRun.error && !isCancelMessage(ogLastRun.error)
           ? h('div', { className: 'ogr-result-error', style: { marginTop: '8px' } }, ogLastRun.error)
@@ -2327,7 +2301,7 @@ window.__ModuleLoader__.load({
               h('tbody', null, ogModels.map((m) => h('tr', { key: m.id, 'data-kind': m.kind === 'carried' ? 'ok' : m.kind },
                 h('td', null, h('div', { className: 'ogr-nvId', title: m.id }, m.id,
                   m.inConfig ? null : h('span', { className: 'ogr-nvIdTag' }, T.ogNotInCatalog))),
-                h('td', null, h(OgBadge, { kind: m.kind })),
+                h('td', null, h(OgBadge, { kind: m.kind, id: m.id })),
                 h('td', { className: 'ogr-nvNum', title: m.status ? `HTTP ${m.status}` : undefined }, nvMs(m.ms)),
                 h('td', { className: 'ogr-nvNum ogr-nvRate', title: Number.isFinite(ogSpeeds[m.id]) ? `${ogSpeeds[m.id]} tok/s` : undefined },
                   rateLabel(ogSpeeds[m.id])),
@@ -2401,32 +2375,7 @@ window.__ModuleLoader__.load({
         || { total: 0, ok: 0, dead: 0, slow: 0, excluded: 0, inConfig: 0 }
       const ccLastRun = ccSnap && ccSnap.lastRun ? ccSnap.lastRun : null
       const ccRouteError = ccSnap && ccSnap.routeError ? ccSnap.routeError : null
-      const ccRunning = !!(ccSnap && ccSnap.running)
-      const ccProgress = ccSnap && ccSnap.progress ? ccSnap.progress : null
-      // A cancel is not a failure: it leaves lastRun.ok=false behind, and a
-      // red "needs attention" for a button the reader just pressed would nag.
-      const ccFailure = !!(ccRouteError || error
-        || (ccLastRun && ccLastRun.error && !isCancelMessage(ccLastRun.error)))
-      const ccEnded = !!ccLastRun && !ccRunning && !ccFailure
-      const ccStatusText = ccRouteError
-        ? ccRouteError
-        : error
-          ? error
-          : ccRunning
-            ? (ccProgress && ccProgress.total > 0 ? T.probed(ccProgress.done, ccProgress.total) : T.refreshing)
-            : ccLastRun && ccLastRun.error && !isCancelMessage(ccLastRun.error)
-              ? T.failed(ccLastRun.error)
-              : ccLastRun && !ccLastRun.error && ccCounts.total > 0
-                ? T.ccSummary(ccCounts.ok, ccCounts.total, ccCounts.inConfig)
-                : T.ccIdle
-
       const ccPage = h('div', null,
-        h('div', { className: 'ogr-nvAction' },
-          h('span', {
-            className: 'ogr-notice ogr-nvStatus',
-            'data-tone': ccRouteError ? 'error' : undefined,
-          }, ccStatusText),
-        ),
 
         ccLastRun && ccLastRun.error && !isCancelMessage(ccLastRun.error)
           ? h('div', { className: 'ogr-result-error', style: { marginTop: '8px' } }, ccLastRun.error)
@@ -2457,15 +2406,13 @@ window.__ModuleLoader__.load({
               h('tbody', null, ccModels.map((m) => h('tr', { key: m.id, 'data-kind': m.kind === 'carried' ? 'ok' : m.kind },
                 h('td', null, h('div', { className: 'ogr-nvId', title: m.id }, m.id,
                   m.inConfig ? null : h('span', { className: 'ogr-nvIdTag' }, T.ccNotInCatalog))),
-                h('td', null, h(OgBadge, { kind: m.kind })),
+                h('td', null, h(OgBadge, { kind: m.kind, id: m.id })),
                 h('td', { className: 'ogr-nvNum', title: m.status ? `HTTP ${m.status}` : undefined }, nvMs(m.ms)),
                 h('td', { className: 'ogr-nvNum ogr-nvRate', title: Number.isFinite(ccSpeeds[m.id]) ? `${ccSpeeds[m.id]} tok/s` : undefined },
                   rateLabel(ccSpeeds[m.id])),
               ))),
             ),
         ),
-        h('p', { className: 'ogr-hint', style: { marginTop: '8px' } }, T.ccIdle),
-
         ccLastRun && ccLastRun.at && !(ccLastRun.ok === false && isCancelMessage(ccLastRun.error))
           ? h('div', { className: 'ogr-summary', 'data-ok': ccLastRun.ok === false ? 'false' : 'true' },
             h('div', { className: 'ogr-sumtitle' }, T.lastRefresh),
@@ -2569,26 +2516,46 @@ window.__ModuleLoader__.load({
             )
             : null
 
+      // One line under the title, on every tab: live status only — progress
+      // while a refresh or probe runs, nothing while idle. Page bodies do not
+      // repeat that status, and the track below the line carries the numbers.
+      const sharedBusy = status.running
+      const liveBusy = sharedBusy || nvBusy
+      const live = sharedBusy ? progress : nvBusy ? nvProgress : null
+      const liveTotal = live && Number(live.total) > 0 ? Number(live.total) : 0
+      const liveDone = live && Number(live.done) > 0 ? Number(live.done) : 0
+      const liveKnown = liveBusy && liveTotal > 0
+      const livePct = liveKnown ? Math.max(0, Math.min(100, (liveDone / liveTotal) * 100)) : 0
+      // Errors outrank everything: a route that cannot be reached is the one
+      // thing the reader needs on this line, whichever tab is open.
+      const routeError = onCommandcode
+        ? ccRouteError
+        : onNvidia ? (nvErr || null) : onUsage ? null : ogRouteError
+      const descText = pollError
+        ? T.hostDown
+        : liveBusy
+          ? (liveKnown ? T.probed(liveDone, liveTotal) : T.refreshing)
+          : routeError
+            ? routeError
+            : ''
+
       return h('div', { className: 'ogr-root' },
         h('style', null, css),
         h('div', { className: 'ogr-card' },
           h('div', { className: 'ogr-head' },
             h('div', { className: 'ogr-headText' },
               h('h2', { className: 'ogr-name' }, T.title),
-              h('p', { className: 'ogr-desc' },
-                onCommandcode ? T.ccSubtitle : onNvidia ? T.nvSubtitle : onUsage ? T.usageSubtitle : T.subtitle),
-              h('span', {
-                className: 'ogr-statusLine',
-                'data-tone': pollError ? 'bad'
-                  : onCommandcode ? (ccFailure ? 'bad' : ccRunning ? 'working' : ccEnded ? 'ok' : 'idle')
-                    : (onNvidia || onUsage ? 'idle' : stateTone),
-              },
-                h('span', { className: 'ogr-statusDot' }),
-                pollError ? T.hostDown
-                  : onCommandcode
-                    ? (ccFailure ? T.statusFailed : ccRunning ? T.statusWorking : ccEnded ? T.statusReady : T.statusIdle)
-                    : onNvidia ? T.tabNvidia : onUsage ? T.tabUsage : stateText),
-
+              h('p', { className: 'ogr-desc', 'data-busy': liveBusy ? '1' : '0', title: descText }, descText),
+              h('div', {
+                className: 'ogr-progress',
+                'data-active': liveBusy ? '1' : '0',
+                'data-indeterminate': liveBusy && !liveKnown ? '1' : '0',
+                role: 'progressbar',
+                'aria-label': T.progressLabel,
+                'aria-valuemin': 0,
+                'aria-valuemax': 100,
+                'aria-valuenow': liveKnown ? Math.round(livePct) : undefined,
+              }, h('span', { className: 'ogr-progressFill', style: { width: `${liveKnown ? livePct.toFixed(2) : 0}%` } })),
             ),
             headActions,
           ),
@@ -2600,8 +2567,8 @@ window.__ModuleLoader__.load({
                 'aria-selected': tab === item.id,
                 onClick: () => setTab(item.id),
               }, item.label,
-                // The page's one-line answer, on the tab itself: the NVIDIA
-                // tab shows how many models the last run marked usable, so
+                // The page's one-line answer, on the tab itself: each model
+                // page shows how many models its last run marked usable, so
                 // switching pages is not the only way to know the verdict.
                 item.badge !== undefined && item.badge !== null && item.badge !== ''
                   ? h('span', { className: 'ogr-tabBadge' }, item.badge)

@@ -313,9 +313,9 @@ test('render: all five pages mount and render content without throwing', async (
   const expected = [
     // The first page is the OpenCode Go model list (auto-discovered), with the
     // balance below and the refresh log collapsed inside it.
-    ['OpenCode Go', ['可用', '订阅余额', '刷新日志', '滚动', '42']],
-    ['Command Code', ['可用', '未写入', 'deepseek/deepseek-v4.1-flash']],
-    ['NVIDIA', ['一键探活', '测速', '不可用']],
+    ['OC', ['可用', '订阅余额', '刷新日志', '滚动', '42']],
+    ['CC', ['可用', '未写入', 'deepseek/deepseek-v4.1-flash']],
+    ['NV', ['一键探活', '测速', '不可用']],
     // The next-fire moved from a trailing hint to a first-class row: its
     // label is the title now, and the schedule hint fills it when disabled.
     ['刷新', ['自动刷新', '侧栏入口', '下次自动刷新']],
@@ -337,7 +337,7 @@ test('render: all five pages mount and render content without throwing', async (
 
   // The balance belongs to the log page only, and the sidebar switch to the
   // refresh page only: the two must not travel together.
-  assert.ok(seen['OpenCode Go'].includes('订阅余额') && !seen['OpenCode Go'].includes('侧栏入口'),
+  assert.ok(seen['OC'].includes('订阅余额') && !seen['OC'].includes('侧栏入口'),
     'the model list page shows the balance without the sidebar switch')
   assert.ok(seen['刷新'].includes('侧栏入口') && !seen['刷新'].includes('订阅余额'),
     'the refresh page shows the switch without the balance')
@@ -523,7 +523,7 @@ test('render: a stale host route table degrades instead of breaking either page'
 
   // The probe page must still work: its own data answers, and the speed column
   // simply reads "—" rather than turning the page into an error.
-  clickTab(root, 'NVIDIA')
+  clickTab(root, 'NV')
   await settle()
   const nvidiaText = runtime.text(root.output).join(' ')
   assert.ok(nvidiaText.includes('一键探活'), 'the probe page still renders')
@@ -623,7 +623,7 @@ test('render: the OpenCode Go speed column reports ledger history, not the probe
   await apply(ctx)
   const Panel = registered.find((entry) => entry.meta.name === 'settings.section').Component
   const root = runtime.mount(runtime.react.createElement(Panel, {}))
-  clickTab(root, 'OpenCode Go')
+  clickTab(root, 'OC')
   await settle()
   await settle()
 

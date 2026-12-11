@@ -1,8 +1,8 @@
 /**
  * The sticky persist breaker (fix 5), in a file of its own.
  *
- * `STATE_FILE` is read when index.js is first imported, so the blocked path
- * must be chosen before that — which this file's single test arranges.
+ * `STATE_FILE` is resolved per call now, so bending the env override before
+ * the module mounts is enough — which this file's single test arranges.
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -16,6 +16,7 @@ test('persist: a write that fails once does not disable it forever', async () =>
     state: process.env.OPENCODEGO_BUDDY_STATE,
     usage: process.env.OPENCODEGO_BUDDY_USAGE_FILE,
     nv: process.env.NVIDIA_BUDDY_STATE,
+    cc: process.env.COMMANDCODE_BUDDY_STATE,
     dsh: process.env.DSH_INSTALL_DIR,
   }
   // Point the state file inside a *file*: mkdirSync(recursive) over a regular
@@ -26,6 +27,7 @@ test('persist: a write that fails once does not disable it forever', async () =>
   process.env.OPENCODEGO_BUDDY_STATE = join(blocker, 'state.json')
   process.env.OPENCODEGO_BUDDY_USAGE_FILE = join(dir, 'usage.json')
   process.env.NVIDIA_BUDDY_STATE = join(dir, 'nv-state.json')
+  process.env.COMMANDCODE_BUDDY_STATE = join(dir, 'cc-state.json')
   delete process.env.DSH_INSTALL_DIR
 
   try {

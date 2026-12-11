@@ -23,6 +23,11 @@ const NAMESPACE = 'nvprobe'
 export const NV_ROUTE = 'nvidia'
 /** NVIDIA's OpenAI-compatible endpoint; matches pi-ai's catalog entry. */
 const DEFAULT_BASE = 'https://integrate.api.nvidia.com/v1'
+
+/** URLs compare with the noise removed: case and a trailing slash. */
+function normalizeBase(url) {
+  return String(url ?? '').trim().replace(/\/+$/, '').toLowerCase()
+}
 /** pi-ai's own env name for this route; the route config may name another. */
 const DEFAULT_CREDENTIAL = 'NVIDIA_API_KEY'
 const PI_AI = '@deepseek-ai/dsh-llm-pi-ai'
@@ -48,9 +53,13 @@ const PARAM_REJECTION_RE = /max_completion_tokens|max_tokens|unsupported (?:para
 const STATE_VERSION = 1
 const STATE_MAX_BYTES = 1_000_000
 const STATE_MAX_RESULTS = 500
-/** Where the last verdicts (and their latencies) survive a restart. */
-const STATE_FILE = process.env.NVIDIA_BUDDY_STATE
-  || join(homedir(), '.dsh', 'nvidia-buddy-state.json')
+/** Where the last verdicts (and their latencies) survive a restart. Resolved
+ *  per call: a test (or a later reload) can retarget it via the env override —
+ *  a value frozen at import made every probe-writing test write the real file. */
+function stateFile() {
+  return process.env.NVIDIA_BUDDY_STATE
+    || join(homedir(), '.dsh', 'nvidia-buddy-state.json')
+}
 
 function now() {
   return new Date().toISOString()
@@ -251,7 +260,7 @@ export function sanitizeResults(input, nowMs = Date.now()) {
 
 function readPersisted() {
   try {
-    const text = readFileSync(STATE_FILE, 'utf8')
+    const text = readFileSync(stateFile(), 'utf8')
     if (text.length > STATE_MAX_BYTES) return null
     const parsed = JSON.parse(text)
     if (!parsed || typeof parsed !== 'object') return null
@@ -316,16 +325,16 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
    * each new write tries again.
    */
   function persist() {
-    const tmp = `${STATE_FILE}.tmp.${process.pid}`
+    const tmp = `${stateFile()}.tmp.${process.pid}`
     try {
-      mkdirSync(dirname(STATE_FILE), { recursive: true })
+      mkdirSync(dirname(stateFile()), { recursive: true })
       const body = JSON.stringify({
         v: STATE_VERSION,
         results,
         lastRun,
       })
       writeFileSync(tmp, body, 'utf8')
-      renameSync(tmp, STATE_FILE)
+      renameSync(tmp, stateFile())
     } catch {
       // Verdicts are a convenience: an unwritable directory only costs the
       // latencies after a restart, so it must not fail the probe — and the
@@ -334,7 +343,15 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
     }
   }
 
-  /** Locate the llm-pi-ai entry carrying the nvidia route. */
+  /**
+   * Locate the llm-pi-ai entry carrying the nvidia route.
+   *
+   * Identity is the provider URL, not the key name: any provider whose
+   * baseURL is the NVIDIA endpoint is this route whatever it is named. The
+   * `nvidia` key stays a fallback for existing configs that omit baseURL or
+   * point the named route at a mirror. Nothing matching means the route is
+   * not configured, and the caller says so with the URL to configure.
+   */
   function findRoute() {
     if (!editor || typeof editor.configuration !== 'function') {
       throw new Error('configEditor 不可用，无法写入模型目录')
@@ -346,13 +363,17 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
       if (!name || !(name === PI_AI || String(name).includes('dsh-llm-pi-ai'))) continue
       const current = { ...(inherited ?? {}), ...(override ?? {}) }
       const providers = current.providers && typeof current.providers === 'object' ? current.providers : {}
+      const byUrl = Object.entries(providers).find(([, value]) =>
+        value && typeof value === 'object'
+        && normalizeBase(value.baseURL) === normalizeBase(DEFAULT_BASE))
+      if (byUrl) return { entry, route: byUrl[1], routeKey: byUrl[0] }
       if (providers[NV_ROUTE] && typeof providers[NV_ROUTE] === 'object') {
-        return { entry, route: providers[NV_ROUTE] }
+        return { entry, route: providers[NV_ROUTE], routeKey: NV_ROUTE }
       }
       if (!withoutRoute) withoutRoute = entry
     }
     if (withoutRoute) {
-      throw new Error('llm-pi-ai 已找到，但缺少 nvidia 路由配置；请先在 cordis.patch.yml 中配置该路由')
+      throw new Error(`llm-pi-ai 已找到，但缺少 nvidia 路由：请把供应商的 baseURL 配置为 ${DEFAULT_BASE}（或保留 nvidia 路由名）`)
     }
     throw new Error('找不到 llm-pi-ai 插件')
   }
@@ -453,7 +474,7 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
 
   /** Write the kept ids into the route; returns the diff. */
   async function writeCatalog(ids, advertised) {
-    const { entry, route } = findRoute()
+    const { entry, route, routeKey } = findRoute()
     const existing = Array.isArray(route.models) ? route.models : []
     const models = buildModels({ ids, existing, advertised })
     if (models.length === 0) throw new Error('没有可用模型，拒绝清空目录')
@@ -478,8 +499,8 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
           ...(inherited && typeof inherited.providers === 'object' ? inherited.providers : {}),
           ...(base.providers && typeof base.providers === 'object' ? base.providers : {}),
         }
-        const currentRoute = providers[NV_ROUTE] && typeof providers[NV_ROUTE] === 'object' ? providers[NV_ROUTE] : {}
-        return { ...base, providers: { ...providers, [NV_ROUTE]: { ...currentRoute, models } } }
+        const currentRoute = providers[routeKey] && typeof providers[routeKey] === 'object' ? providers[routeKey] : {}
+        return { ...base, providers: { ...providers, [routeKey]: { ...currentRoute, models } } }
       })
     }
     return {
@@ -528,7 +549,20 @@ export function mountNvidia(ctx, { relay, version = '0.0.0', namespace = NAMESPA
       if (disposedRun()) return { started: false, reason: 'disposed' }
 
       const ids = collectIds(advertised.map((m) => String(m.id)), configured)
-      if (ids.length === 0) throw new Error('没有可探活的模型')
+      // Nothing to probe is a completed run with zero models, not a failure:
+      // a red "needs attention" block that survives restarts is worse than an
+      // empty table with the counters at zero.
+      if (ids.length === 0) {
+        lastRun = {
+          at: now(),
+          elapsedMs: Date.now() - started,
+          total: 0, ok: 0, dead: 0, slow: 0,
+          count: 0, added: [], removed: [], changed: false,
+          listingError,
+        }
+        if (!disposedRun()) persist()
+        return { started: true, ...lastRun }
+      }
 
       progress = { done: 0, total: ids.length }
       const fresh = {}

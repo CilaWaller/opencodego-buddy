@@ -218,4 +218,4 @@ NVIDIA 的 `GET /v1/models` 回答的是「这个账号能看到什么」，不�
 - 若当前默认模型不在本次可用列表中，日志会给出提示；刷新后请到模型选择器改选。
 - 单个模型可能因冷启动而慢（实测 `moonshotai/kimi-k3.1-pro` 超过 25 秒），状态记为「异常」而不是「不可用」。
 - 探活结果与延迟按路由分别落盘：`~/.dsh/opencodego-buddy-state.json`（opencode-go）、`~/.dsh/commandcode-buddy-state.json`（commandcode）、`~/.dsh/nvidia-buddy-state.json`（nvidia），重启后表格不会空着。
-- 测试：在源码目录运行 `npm test`（Node 内置 `node:test`，159 项：覆盖用量解析、调度计算、目录规划等纯函数，NVIDIA 的状态分类 / 保留规则 / 条目合并、Command Code 的第二次串行刷新与 400/403 归类、两边 401 不写假状态、无状态首跑保留已配置模型、目录写入的 HMR 事务逃逸、用量账本的窗口闸门与加权速率、`llm/stream` 包装器（经真实宿主半边驱动）、五个页签的顺序与归属、语言键与 CSS 类一致性，以及最小 React 运行时的渲染冒烟）。
+- 测试：在源码目录运行 `npm test`（Node 内置 `node:test`，160 项：覆盖用量解析、调度计算、目录规划等纯函数，NVIDIA 的状态分类 / 保留规则 / 条目合并、Command Code 的第二次串行刷新与 400/403 归类、两边 401 不写假状态、无状态首跑保留已配置模型、目录写入的 HMR 事务逃逸、用量账本的窗口闸门与加权速率、`llm/stream` 包装器（经真实宿主半边驱动）、五个页签的顺序与归属、语言键与 CSS 类一致性，以及最小 React 运行时的渲染冒烟）。

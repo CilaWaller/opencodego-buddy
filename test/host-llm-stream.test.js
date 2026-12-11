@@ -42,6 +42,7 @@ async function bootStream(services) {
     state: process.env.OPENCODEGO_BUDDY_STATE,
     usage: process.env.OPENCODEGO_BUDDY_USAGE_FILE,
     nv: process.env.NVIDIA_BUDDY_STATE,
+    cc: process.env.COMMANDCODE_BUDDY_STATE,
     dsh: process.env.DSH_INSTALL_DIR,
   }
   // Only the first import in this process re-reads these; every later boot
@@ -49,6 +50,7 @@ async function bootStream(services) {
   process.env.OPENCODEGO_BUDDY_STATE = join(dir, 'state.json')
   process.env.OPENCODEGO_BUDDY_USAGE_FILE = join(dir, 'usage.json')
   process.env.NVIDIA_BUDDY_STATE = join(dir, 'nv-state.json')
+  process.env.COMMANDCODE_BUDDY_STATE = join(dir, 'cc-state.json')
   delete process.env.DSH_INSTALL_DIR
   const { apply } = await import('../index.js')
   const { ctx, listeners, cleanup } = fakeCtx(services)

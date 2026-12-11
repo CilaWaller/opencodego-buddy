@@ -121,9 +121,12 @@ const UUID_CACHE_MAX = 500
 const SCHEDULE_GRACE_MIN = 5
 const STATE_VERSION = 1
 
-/** Where schedule + catalog cache survive a restart. Override for tests. */
-const STATE_FILE = process.env.OPENCODEGO_BUDDY_STATE
-  || join(homedir(), '.dsh', 'opencodego-buddy-state.json')
+/** Where schedule + catalog cache survive a restart. Resolved per call so a
+ *  test can retarget it via the env override after the module is loaded. */
+function stateFile() {
+  return process.env.OPENCODEGO_BUDDY_STATE
+    || join(homedir(), '.dsh', 'opencodego-buddy-state.json')
+}
 /**
  * The usage ledger's own file, separate from the schedule state: it is
  * rewritten on every completed model call, and a config write must never wait
@@ -538,7 +541,7 @@ function makeRouteEdit(ctx) {
 
 function readPersistedState() {
   try {
-    const text = readFileSync(STATE_FILE, 'utf8')
+    const text = readFileSync(stateFile(), 'utf8')
     if (text.length > STATE_MAX_BYTES) return null
     const parsed = JSON.parse(text)
     if (!parsed || typeof parsed !== 'object') return null
@@ -658,9 +661,9 @@ export function apply(ctx) {
    * recovers on its own once the cause is gone.
    */
   function persistNow() {
-    const tmp = `${STATE_FILE}.tmp.${process.pid}`
+    const tmp = `${stateFile()}.tmp.${process.pid}`
     try {
-      const dir = dirname(STATE_FILE)
+      const dir = dirname(stateFile())
       mkdirSync(dir, { recursive: true })
       const body = JSON.stringify({
         v: STATE_VERSION,
@@ -677,7 +680,7 @@ export function apply(ctx) {
         advertised: lastAdvertised,
       })
       writeFileSync(tmp, body, 'utf8')
-      renameSync(tmp, STATE_FILE)
+      renameSync(tmp, stateFile())
       persistBrokenAt = 0
     } catch (error) {
       const firstFailure = persistBrokenAt === 0
@@ -685,7 +688,7 @@ export function apply(ctx) {
       // A tmp file the rename never consumed must not linger.
       try { unlinkSync(tmp) } catch { /* never written, or already renamed */ }
       // Log once per outage, not once per scheduled write.
-      if (firstFailure) pushLog('warn', `状态持久化不可用（${STATE_FILE}）：${error?.message ?? error}`)
+      if (firstFailure) pushLog('warn', `状态持久化不可用（${stateFile()}）：${error?.message ?? error}`)
     }
   }
 
@@ -801,7 +804,20 @@ export function apply(ctx) {
     return usageInFlight
   }
 
-  /** Locate the llm-pi-ai entry and its current effective config. */
+  /** URLs compare with the noise removed: case and a trailing slash. */
+  function normalizeBase(url) {
+    return String(url ?? '').trim().replace(/\/+$/, '').toLowerCase()
+  }
+
+  /**
+   * Locate the llm-pi-ai entry and its current effective config.
+   *
+   * Identity is the provider URL, not the key name: any provider whose
+   * baseURL is the OpenCode Go endpoint is this route whatever it is named.
+   * The `opencode-go` key stays a fallback for existing configs that omit
+   * baseURL or point the named route at a mirror. Nothing matching means the
+   * route is not configured, and the caller says so with the URL to configure.
+   */
   function findRouteEntry() {
     if (!editor || typeof editor.configuration !== 'function') {
       throw new Error('configEditor 不可用，无法写入模型目录')
@@ -819,13 +835,17 @@ export function apply(ctx) {
       const providers = current.providers && typeof current.providers === 'object' ? current.providers : {}
       // Prefer the entry that actually carries the route; another pi-ai entry
       // without it must not shadow the one that does.
+      const byUrl = Object.entries(providers).find(([, value]) =>
+        value && typeof value === 'object'
+        && normalizeBase(value.baseURL) === normalizeBase(BASE))
+      if (byUrl) return { entry, route: byUrl[1], routeKey: byUrl[0], providers }
       if (providers[ROUTE] && typeof providers[ROUTE] === 'object') {
-        return { entry, route: providers[ROUTE], providers }
+        return { entry, route: providers[ROUTE], routeKey: ROUTE, providers }
       }
       if (!piAiWithoutRoute) piAiWithoutRoute = entry
     }
     if (piAiWithoutRoute) {
-      throw new Error('llm-pi-ai 已找到，但缺少 opencode-go 路由配置；请先在 cordis.patch.yml 中配置该路由')
+      throw new Error(`llm-pi-ai 已找到，但缺少 opencode-go 路由：请把供应商的 baseURL 配置为 ${BASE}（或保留 opencode-go 路由名）`)
     }
     throw new Error(`找不到 llm-pi-ai 插件；已扫描：${seen.slice(0, 12).join(', ')}`)
   }
@@ -1103,7 +1123,7 @@ export function apply(ctx) {
       progress = { phase: 'writing', done: total, total }
       pushLog('info', `探活完成：可用 ${usableIds.length}，排除 ${ids.length - usableIds.length}，正在核对配置…`)
 
-      const { entry, route } = findRouteEntry()
+      const { entry, route, routeKey } = findRouteEntry()
       const existingModels = Array.isArray(route.models) ? route.models : []
       const oldIds = new Set(existingModels
         .map((m) => (typeof m === 'string' ? m : m && m.id))
@@ -1164,14 +1184,14 @@ export function apply(ctx) {
             ...(inherited && typeof inherited.providers === 'object' ? inherited.providers : {}),
             ...(base.providers && typeof base.providers === 'object' ? base.providers : {}),
           }
-          const currentRoute = mergedProviders[ROUTE] && typeof mergedProviders[ROUTE] === 'object'
-            ? mergedProviders[ROUTE]
+          const currentRoute = mergedProviders[routeKey] && typeof mergedProviders[routeKey] === 'object'
+            ? mergedProviders[routeKey]
             : {}
           return {
             ...base,
             providers: {
               ...mergedProviders,
-              [ROUTE]: { ...currentRoute, api, baseURL, models },
+              [routeKey]: { ...currentRoute, api, baseURL, models },
             },
           }
         })
@@ -1361,7 +1381,42 @@ export function apply(ctx) {
   // over the relay's own fetch — so the ledger holds conversation traffic and
   // nothing synthetic.
   const usageLedger = createUsageLedger({ file: USAGE_FILE })
-  const watchedRoutes = new Set([ROUTE, CC_ROUTE, NV_ROUTE])
+  /**
+   * Route keys the usage ledger watches, identified by provider URL (not by
+   * name): the stream wrapper sees every provider under its configured key,
+   * so a renamed route must be discovered the same way the catalog writers
+   * find it. Recomputed at most every 30s; the classic names stay watched so
+   * legacy configs without baseURL keep counting.
+   */
+  const CC_BASE = 'https://api.commandcode.ai/provider/v1'
+  const NV_BASE = 'https://integrate.api.nvidia.com/v1'
+  let watchedCache = { at: 0, keys: new Set([ROUTE, CC_ROUTE, NV_ROUTE]) }
+  function watchedRouteKeys() {
+    if (Date.now() - watchedCache.at < 30_000) return watchedCache.keys
+    const keys = new Set([ROUTE, CC_ROUTE, NV_ROUTE])
+    try {
+      for (const { entry, inherited, override } of editor.configuration()) {
+        const opts = entry && entry.options
+        const name = opts && (opts.name ?? opts.id)
+        if (!name || !(name === PI_AI || String(name).includes('dsh-llm-pi-ai'))) continue
+        const current = { ...(inherited ?? {}), ...(override ?? {}) }
+        const providers = current.providers && typeof current.providers === 'object' ? current.providers : {}
+        for (const [key, value] of Object.entries(providers)) {
+          if (!value || typeof value !== 'object') continue
+          const url = normalizeBase(value.baseURL)
+          if (url === normalizeBase(BASE) || url === normalizeBase(CC_BASE) || url === normalizeBase(NV_BASE)) {
+            keys.add(key)
+          }
+        }
+        break // the first pi-ai entry is the one the other finders use too
+      }
+    } catch {
+      // configEditor unavailable: keep the previous set rather than watching
+      // nothing — a lost usage row is the cheaper failure.
+    }
+    watchedCache = { at: Date.now(), keys }
+    return keys
+  }
   /** One-shot flag so an unrecordable response shape is reported, not spammed. */
   let unrecordableFormLogged = false
 
@@ -1386,7 +1441,7 @@ export function apply(ctx) {
     if (!options || typeof options !== 'object') return next()
     const provider = String(options.provider ?? '')
     const model = String(options.model ?? '')
-    if (!watchedRoutes.has(provider) || !model) return next()
+    if (!watchedRouteKeys().has(provider) || !model) return next()
 
     const started = Date.now()
     let firstAt = 0

@@ -264,9 +264,9 @@ test('contract: the NVIDIA tab is only mounted while selected', () => {
   // Mounting it unconditionally would keep a hidden tab polling the host. The
   // props carry the probe action up to the card header (see pages.test.js).
   assert.match(client, /onNvidia \? h\(NvTab, \{ actRef: nvAct, onBusy: onNvReport \}\) : null/)
-  // NVIDIA tab has no count badge (per product decision); OpenCode Go leads.
-  assert.match(client, /\{ id: 'nvidia', label: T\.tabNvidia \}/)
-  assert.doesNotMatch(client, /\{ id: 'nvidia', label: T\.tabNvidia, badge: nvOkCount \}/)
+  // The NVIDIA tab badge: the usable-model count rides the tab itself, fed
+  // by the page's own report (its data never crosses ogrefresh.status()).
+  assert.match(client, /\{ id: 'nvidia', label: T\.tabNvidia, badge: nvOkCount \|\| null \}/)
 })
 
 test('contract: the NVIDIA page shows latency, the point of the table', () => {
@@ -453,12 +453,13 @@ test('nv dispose: status() returns lastRun as a copy, like progress', async () =
     const relay = {
       fetch: async (url) => (String(url).endsWith('/models')
         ? { ok: false, status: 500 }
-        : { ok: false, status: 404, text: async () => '{"error":{"message":"nope"}}' }),
+        : { ok: false, status: 401, text: async () => '{"error":{"message":"nope"}}' }),
     }
-    const { ctx } = fakeNvCtx({ route: { models: [] } })
+    const { ctx } = fakeNvCtx({ route: { models: ['a/1'] } })
     const mounted = mountNvidia(ctx, { relay })
-    // A listing that fails still probes the route's own ids; there are none,
-    // so the run stores its error row.
+    // A 401 verdict aborts the run and stores its error row — the tamper
+    // target. (Zero models to probe is a benign completed run since
+    // "no models to probe" stopped being an error.)
     await mounted.service.refresh()
     const first = await mounted.service.status()
     assert.ok(first.lastRun && first.lastRun.error, 'an error row must be stored')
@@ -494,4 +495,85 @@ test('nv module: no default export, named imports only', () => {
   assert.equal(nvidiaModule.default, undefined, 'the default export was unused; dropped')
   assert.equal(typeof nvidiaModule.mountNvidia, 'function')
   assert.equal(nvidiaModule.NV_ROUTE, NV_ROUTE)
+})
+
+// ── adaptive route discovery (by URL, not by name) ─────────────────────────
+
+test('nv adapt: the route is identified by baseURL, not by the provider key', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'og-nv-adapt-'))
+  const prev = process.env.NVIDIA_BUDDY_STATE
+  process.env.NVIDIA_BUDDY_STATE = join(dir, 'nv-state.json')
+  try {
+    const writes = []
+    const providers = { 'my-nv': { baseURL: 'https://integrate.api.nvidia.com/v1', models: [] } }
+    const relay = {
+      fetch: async (url) => (String(url).endsWith('/models')
+        ? { ok: true, status: 200, json: async () => ({ data: [{ id: 'nv/renamed' }] }) }
+        : { ok: true, status: 200, text: async () => '{"choices":[]}' }),
+    }
+    const ctx = {
+      configEditor: {
+        configuration: () => [{
+          entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai' } },
+          inherited: {},
+          override: { providers },
+        }],
+        async edit(entry, fn) {
+          const next = fn({ providers: { ...providers } }, {})
+          writes.push(next)
+          return next
+        },
+      },
+      credentials: { resolve: async () => ({ value: 'k' }) },
+      effect: () => () => {},
+      get: () => undefined,
+      provide: () => {},
+    }
+    const mounted = mountNvidia(ctx, { relay })
+
+    const result = await mounted.service.refresh()
+
+    assert.equal(result.started, true)
+    assert.equal(result.total, 1)
+    const written = writes[0].providers['my-nv']
+    assert.ok(Array.isArray(written.models) && written.models[0].id === 'nv/renamed',
+      'the write lands under the key the URL match discovered')
+  } finally {
+    if (prev === undefined) delete process.env.NVIDIA_BUDDY_STATE
+    else process.env.NVIDIA_BUDDY_STATE = prev
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('nv adapt: an unconfigured route names the baseURL to configure', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'og-nv-miss-'))
+  const prev = process.env.NVIDIA_BUDDY_STATE
+  process.env.NVIDIA_BUDDY_STATE = join(dir, 'nv-state.json')
+  try {
+    const relay = {
+      fetch: async () => ({ ok: false, status: 500, text: async () => '' }),
+    }
+    const ctx = {
+      configEditor: {
+        configuration: () => [{
+          entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai' } },
+          inherited: {},
+          override: { providers: { 'opencode-go': { baseURL: 'https://opencode.ai/zen/go/v1' } } },
+        }],
+        async edit(entry, fn) { return fn({ providers: {} }, {}) },
+      },
+      credentials: { resolve: async () => ({ value: 'k' }) },
+      effect: () => () => {},
+      get: () => undefined,
+      provide: () => {},
+    }
+    const mounted = mountNvidia(ctx, { relay })
+    const snap = await mounted.service.status()
+    assert.match(snap.routeError, /integrate\.api\.nvidia\.com\/v1/,
+      'the reminder carries the canonical URL')
+  } finally {
+    if (prev === undefined) delete process.env.NVIDIA_BUDDY_STATE
+    else process.env.NVIDIA_BUDDY_STATE = prev
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
