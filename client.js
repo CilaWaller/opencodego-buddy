@@ -133,7 +133,7 @@ window.__ModuleLoader__.load({
       resultMeta: (at, count, ms) => `${at} · ${count} 个模型 · ${ms} ms`,
       ogEmpty: '还没有模型数据，点右上角「刷新」拉取并探活。',
       ogIdle: '显示上次刷新的模型状态；刷新时自动发现新模型。',
-      ogLastRun: (at, ms) => `上次 ${at} · ${ms}`,
+
       ogStateOk: '可用',
       ogStateOkFree: '可用/免费',
       ogStateDead: '不可用',
@@ -193,7 +193,7 @@ window.__ModuleLoader__.load({
       ccInCatalog: '在目录',
       ccNotInCatalog: '未写入',
       ccEmpty: '还没有 Command Code 模型数据，点右上角「刷新」拉取并探活。',
-      ccLastRun: (at, ms) => `上次 ${at} · ${ms}`,
+
       ccRouteUnavailable: '未找到 commandcode 路由：请在 cordis.patch.yml 配置 baseURL 为 https://api.commandcode.ai/provider/v1 的供应商（或保留 commandcode 路由名）',
       ccBalance: '余额',
       ccFiveHour: '5 小时',
@@ -214,6 +214,8 @@ window.__ModuleLoader__.load({
       summaryRequests: '账期内请求',
       summaryCredits: '消耗 credits',
       ccLogEmpty: 'CC 刷新日志为空',
+      selectAll: '全选',
+      selectNone: '全不选',
       shareRefreshHint: '各页按钮只刷新自己的路由（OC 页刷 OpenCode Go，CC 页刷 Command Code，保存把勾选写回目录）；自动刷新计划仍同时覆盖两条订阅路由，NVIDIA 在其页单独探活。',
       // ── usage page ──────────────────────────────────────────────────────
       tabUsage: '用量',
@@ -322,7 +324,7 @@ window.__ModuleLoader__.load({
       resultMeta: (at, count, ms) => `${at} · ${count} models · ${ms} ms`,
       ogEmpty: 'No model data yet. Click “Refresh” to fetch and probe.',
       ogIdle: 'Shows the last refresh’s model states; new models are discovered on refresh.',
-      ogLastRun: (at, ms) => `Last ${at} · ${ms}`,
+
       ogStateOk: 'Usable',
       ogStateOkFree: 'Usable · free',
       ogStateDead: 'Unavailable',
@@ -382,7 +384,7 @@ window.__ModuleLoader__.load({
       ccInCatalog: 'In catalog',
       ccNotInCatalog: 'not in catalog',
       ccEmpty: 'No Command Code model data yet. Click “Refresh” to fetch and probe.',
-      ccLastRun: (at, ms) => `Last ${at} · ${ms}`,
+
       ccRouteUnavailable: 'No commandcode route found — set a provider baseURL to https://api.commandcode.ai/provider/v1 in cordis.patch.yml (or keep the commandcode key)',
       ccBalance: 'Balance',
       ccFiveHour: '5 hours',
@@ -403,6 +405,8 @@ window.__ModuleLoader__.load({
       summaryRequests: 'Period requests',
       summaryCredits: 'Credits spent',
       ccLogEmpty: 'The CC refresh log is empty',
+      selectAll: 'Select all',
+      selectNone: 'Deselect all',
       shareRefreshHint: 'Each page’s button owns its route only (the OC page refreshes OpenCode Go, the CC page Command Code; Save writes the checks back); the auto-refresh schedule still covers both subscription routes, and NVIDIA probes separately on its page.',
       // ── usage page ──────────────────────────────────────────────────────
       tabUsage: 'Usage',
@@ -583,17 +587,40 @@ window.__ModuleLoader__.load({
     }
 
     /** The trailing checkbox cell of a model row. Unavailable models are
-     *  inert; usable ones default to checked unless excluded. */
-    const keepCell = (route, rows, excluded) => (m) => {
+     *  inert; usable ones default to checked unless excluded. Controlled:
+     *  the select-all toggle rewrites the whole set, so the boxes must
+     *  repaint from the cache (bump re-renders the page). */
+    const keepCell = (route, rows, excluded, bump) => (m) => {
       const usable = isUsableKind(m.kind)
       const pending = keepSelection[route]
       const checked = pending ? pending.has(m.id) : usable && !(excluded || []).includes(m.id)
       return h('td', { className: 'ogr-nvKeep' },
         h('input', {
           type: 'checkbox', className: 'ogr-keepBox', 'aria-label': T.keepHeader,
-          defaultChecked: checked, disabled: !usable,
-          onChange: (e) => toggleKeep(route, rows, excluded)(m.id, e.target.checked),
+          checked, disabled: !usable,
+          onChange: (e) => {
+            toggleKeep(route, rows, excluded)(m.id, e.target.checked)
+            if (bump) bump()
+          },
         }))
+    }
+
+    /** The select-all / deselect-all toggle under a model table: one button,
+     *  the label names the action the next click performs. */
+    const keepAllButton = (route, rows, excluded, bump, disabled) => {
+      const usableIds = rows.filter((m) => isUsableKind(m.kind)).map((m) => m.id)
+      const selected = new Set(effectiveSelection(route, rows, excluded))
+      const allSelected = usableIds.length > 0 && usableIds.every((id) => selected.has(id))
+      return h('div', { className: 'ogr-keepBar' },
+        h('button', {
+          className: 'ogr-btn ogr-keepAll',
+          disabled: disabled || usableIds.length === 0,
+          title: allSelected ? T.selectNone : T.selectAll,
+          onClick: () => {
+            keepSelection[route] = new Set(allSelected ? [] : usableIds)
+            if (bump) bump()
+          },
+        }, allSelected ? T.selectNone : T.selectAll))
     }
 
     const apiOf = () => {
@@ -833,6 +860,9 @@ window.__ModuleLoader__.load({
 .ogr-infoCard{grid-column:1/-1}
 .ogr-infoCard .ogr-creditRow{gap:12px}
 .ogr-infoCard .ogr-creditRow span:last-child{min-width:0;word-break:break-all;text-align:right}
+/* The select-all toggle rides the counters row's right end. */
+.ogr-keepBar{margin-left:auto;flex:none}
+.ogr-keepAll{padding:3px 10px;font-size:12px;line-height:18px}
 .ogr-nvStat{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;font-size:12px;line-height:18px;padding:2px 9px;border-radius:999px;border:.5px solid transparent;font-variant-numeric:tabular-nums}
 .ogr-nvStat[data-tone='ok']{color:var(--og-good);background:color-mix(in srgb,var(--og-good) 12%,transparent);border-color:color-mix(in srgb,var(--og-good) 32%,transparent)}
 .ogr-nvStat[data-tone='bad']{color:var(--og-bad);background:color-mix(in srgb,var(--og-bad) 12%,transparent);border-color:color-mix(in srgb,var(--og-bad) 32%,transparent)}
@@ -1543,6 +1573,9 @@ window.__ModuleLoader__.load({
       const busyRef = useRef(false)
       /** Measured decode rate per model id, from the local usage ledger. */
       const [speeds, setSpeeds] = useState(() => ({ ...nvSpeedsCache }))
+      /** Bumped when a keep-checkbox flips, so the boxes repaint from cache. */
+      const [keepTick, setKeepTick] = useState(0)
+      const bumpKeep = () => setKeepTick((n) => n + 1)
 
       // A probe takes tens of seconds, so the table refreshes on a timer while
       // it runs and the page shows progress instead of a frozen list. The
@@ -1684,6 +1717,7 @@ window.__ModuleLoader__.load({
             ? h('span', { className: 'ogr-meta', style: { marginLeft: 'auto' } },
               T.nvLastRun(nvWhen(lastRun.at), nvMs(lastRun.elapsedMs)))
             : null,
+          keepAllButton('nv', models, data.excluded || [], bumpKeep, busyNow),
         ),
 
         // The table: model, verdict, latency, measured rate. The "why" column is
@@ -1714,7 +1748,7 @@ window.__ModuleLoader__.load({
                     className: 'ogr-nvNum ogr-nvRate',
                     title: tps === undefined ? T.nvSpeedTip : `${tps} ${T.usageColTps} · ${T.nvSpeedTip}`,
                   }, tps === undefined ? T.usageNone : tps),
-                  keepCell('nv', models, data.excluded || [])(m),
+                  keepCell('nv', models, data.excluded || [], bumpKeep)(m),
                 )
               })),
             ),
@@ -2162,6 +2196,9 @@ window.__ModuleLoader__.load({
       /** Usable ids and exclusions the NVIDIA page ships for the save button. */
       const [nvIds, setNvIds] = useState(null)
       const [nvExcluded, setNvExcluded] = useState([])
+      /** Bumped when a keep-checkbox flips, so the boxes repaint from cache. */
+      const [keepTick, setKeepTick] = useState(0)
+      const bumpKeep = () => setKeepTick((n) => n + 1)
       /** Measured decode rate per OG model id, from the local usage ledger. */
       const [ogSpeeds, setOgSpeeds] = useState({})
       /** Measured decode rate per Command Code model id. */
@@ -2563,10 +2600,9 @@ window.__ModuleLoader__.load({
           h('span', { className: 'ogr-nvStat', 'data-tone': 'warn' }, `${T.ogStateSlow} ${ogCounts.slow}`),
           h('span', { className: 'ogr-nvStat', 'data-tone': 'none' }, `${T.ogStateExcluded} ${ogCounts.excluded || 0}`),
           h('span', { className: 'ogr-nvStat', 'data-tone': 'none' }, `${T.ogInCatalog} ${ogCounts.inConfig}`),
-          ogLastRun && ogLastRun.at && !ogLastRun.error
-            ? h('span', { className: 'ogr-meta', style: { marginLeft: 'auto' } },
-              T.ogLastRun(nvWhen(ogLastRun.at), nvMs(ogLastRun.elapsedMs)))
-            : null,
+          // The last-run time lives in the bottom summary; this slot is the
+          // select-all toggle, which wants the top-right corner.
+          keepAllButton('og', ogModels, ogExcluded, bumpKeep, status.running),
         ),
 
         h('div', { className: 'ogr-nvTablewrap' },
@@ -2587,7 +2623,7 @@ window.__ModuleLoader__.load({
                 h('td', { className: 'ogr-nvNum', title: m.status ? `HTTP ${m.status}` : undefined }, nvMs(m.ms)),
                 h('td', { className: 'ogr-nvNum ogr-nvRate', title: Number.isFinite(ogSpeeds[m.id]) ? `${ogSpeeds[m.id]} tok/s` : undefined },
                   rateLabel(ogSpeeds[m.id])),
-                keepCell('og', ogModels, ogExcluded)(m),
+                keepCell('og', ogModels, ogExcluded, bumpKeep)(m),
               ))),
             ),
         ),
@@ -2660,6 +2696,7 @@ window.__ModuleLoader__.load({
       const ccRouteError = ccSnap && ccSnap.routeError ? ccSnap.routeError : null
       const ccQuotaSnap = ccSnap && ccSnap.quota ? ccSnap.quota : null
       const ccExcluded = (ccSnap && Array.isArray(ccSnap.excluded)) ? ccSnap.excluded : []
+      const ccRunning = !!(ccSnap && ccSnap.running)
       const ccPage = h('div', null,
 
         // CC's own refresh log, same shape as the log page's.
@@ -2675,10 +2712,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'ogr-nvStat', 'data-tone': 'warn' }, `${T.ogStateSlow} ${ccCounts.slow}`),
           h('span', { className: 'ogr-nvStat', 'data-tone': 'none' }, `${T.ogStateExcluded} ${ccCounts.excluded || 0}`),
           h('span', { className: 'ogr-nvStat', 'data-tone': 'none' }, `${T.ccInCatalog} ${ccCounts.inConfig}`),
-          ccLastRun && ccLastRun.at && !ccLastRun.error
-            ? h('span', { className: 'ogr-meta', style: { marginLeft: 'auto' } },
-              T.ccLastRun(nvWhen(ccLastRun.at), nvMs(ccLastRun.elapsedMs)))
-            : null,
+          keepAllButton('cc', ccModels, ccExcluded, bumpKeep, ccRunning),
         ),
 
         h('div', { className: 'ogr-nvTablewrap' },
@@ -2699,7 +2733,7 @@ window.__ModuleLoader__.load({
                 h('td', { className: 'ogr-nvNum', title: m.status ? `HTTP ${m.status}` : undefined }, nvMs(m.ms)),
                 h('td', { className: 'ogr-nvNum ogr-nvRate', title: Number.isFinite(ccSpeeds[m.id]) ? `${ccSpeeds[m.id]} tok/s` : undefined },
                   rateLabel(ccSpeeds[m.id])),
-                keepCell('cc', ccModels, ccExcluded)(m),
+                keepCell('cc', ccModels, ccExcluded, bumpKeep)(m),
               ))),
             ),
         ),
@@ -2772,7 +2806,6 @@ window.__ModuleLoader__.load({
       const onNvidia = tab === 'nvidia'
       const onUsage = tab === 'usage'
       const showActions = tab === 'log' || onCommandcode
-      const ccRunning = !!(ccSnap && ccSnap.running)
 
       // While the status poll is blind, the header's job is the outage and
       // the way out of it — not an action that cannot reach the host and would
