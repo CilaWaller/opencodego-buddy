@@ -1023,9 +1023,10 @@ window.__ModuleLoader__.load({
 /* ── one-line status light (sidebar footer) ──────────────────────────── */
 /* A small rounded rectangle split into three equal segments, one per window
    (rolling / weekly / monthly). Each segment is tinted by that window's
-   remaining level in soft pastel tones; no text, so it never crowds the
-   footer row. Hover/focus opens the detail popover. */
-.ogq-bars{position:relative;box-sizing:border-box;display:inline-flex;gap:2px;height:14px;flex:1 1 64px;min-width:40px;max-width:100%;padding:2px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);border:0.5px solid var(--dsw-alias-border-l2);cursor:default;outline:none;overflow:hidden}
+   remaining level in soft pastel tones. Fixed and non-growing: a flexible
+   basis let it expand into the footer row and squeeze the 导入会话 / 更多
+   buttons beside it. Hover/focus opens the detail popover. */
+.ogq-bars{position:relative;box-sizing:border-box;display:inline-flex;gap:2px;height:14px;flex:0 0 auto;width:52px;min-width:32px;max-width:52px;padding:2px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);border:0.5px solid var(--dsw-alias-border-l2);cursor:default;outline:none;overflow:hidden}
 .ogq-bars:focus-visible{border-color:var(--dsw-alias-border-selected);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-border-selected,var(--dsw-alias-brand-primary)) 30%,transparent)}
 .ogq-seg{flex:1 1 0;min-width:0;border-radius:999px;background:var(--dsw-alias-bg-layer-3);transition:background .25s ease}
 /* Stronger 60% mix so the three states are clearly visible in both themes. */
