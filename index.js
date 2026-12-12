@@ -608,7 +608,6 @@ export function apply(ctx) {
   // Sidebar entry toggle (like other plugins' "侧边栏入口"): when off, the
   // quota status light is not rendered in the sidebar footer at all, so it never
   // stacks with sibling footer actions. The Settings block still shows it.
-  let sidebarEnabled = persisted?.sidebar !== false
   let lastFiredKey = typeof persisted?.lastFiredKey === 'string' ? persisted.lastFiredKey : ''
   let lastFiredAt = Number(persisted?.lastFiredAt) > 0 ? Number(persisted.lastFiredAt) : 0
   // Interval mode keeps two timestamps on purpose: `armedAt` is the origin of
@@ -683,7 +682,6 @@ export function apply(ctx) {
         lastFiredAt,
         armedAt,
         seededAt,
-        sidebar: sidebarEnabled,
         catalog: catalogCache,
         negatives: pruneNegatives(negatives, Date.now()),
         ogModels: ogModelStates,
@@ -1829,7 +1827,6 @@ export function apply(ctx) {
             }
           : null),
         schedule: { ...schedule, nextFire: nextFireInfo(schedule, armedAt, Date.now(), lastFiredKey) },
-        prefs: { sidebar: sidebarEnabled },
         session: {
           providers: [...sessionCfg.providers],
           mode: sessionCfg.mode,
@@ -1903,14 +1900,6 @@ export function apply(ctx) {
       logs = []
       logEpoch += 1
       return { ok: true }
-    },
-
-    /** Toggle the sidebar quota entry. Returns the effective preference. */
-    setSidebar(enabled) {
-      sidebarEnabled = enabled !== false
-      pushLog('info', `侧栏额度入口已${sidebarEnabled ? '开启' : '关闭'}`)
-      schedulePersist()
-      return { sidebar: sidebarEnabled }
     },
 
     /** Subscription quota snapshot for the sidebar card. */

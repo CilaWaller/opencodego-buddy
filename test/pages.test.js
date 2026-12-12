@@ -48,10 +48,12 @@ test('log page: the balance block keeps its own heading', () => {
   assert.match(client, /T\.quotaSectionTitle/)
 })
 
-test('refresh page: the sidebar entry switch and the compact session block sit below it', () => {
+test('refresh page: the compact session block sits below the schedule', () => {
   assert.match(client,
-    /tab === 'refresh'\s*\?\s*h\('div', null, refreshPage, h\(SidebarToggle\), sessionPage\)\s*: null/)
-  assert.match(client, /function SidebarToggle\(/)
+    /tab === 'refresh'\s*\?\s*h\('div', null, refreshPage, sessionPage\)\s*: null/)
+  // The sidebar quota chip was removed outright: no toggle, no remote call.
+  assert.doesNotMatch(client, /function SidebarToggle\(/)
+  assert.doesNotMatch(client, /setSidebar/)
 })
 
 test('session block: three lines instead of six', () => {
@@ -447,7 +449,6 @@ function remoteStubs() {
       refresh: async () => ({ started: true }),
       abort: async () => ({ aborted: false }),
       setSchedule: async (next) => next,
-      setSidebar: async (enabled) => ({ sidebar: enabled !== false }),
       clearLogs: async () => ({ ok: true }),
       refreshUsage: async () => ({}),
     },

@@ -97,11 +97,6 @@ const cssBlock = (() => {
   return client.slice(start, client.indexOf('`', start + 13))
 })()
 
-const quotaCssBlock = (() => {
-  const start = client.indexOf('const quotaCss = `')
-  assert.ok(start > 0, 'the quota style block exists')
-  return client.slice(start, client.indexOf('`', start + 18))
-})()
 
 /**
  * The rules a style block actually declares.
@@ -130,7 +125,7 @@ test('css: multi-class className lists are checked word by word', () => {
   // carries two or more classes ('ogr-session-detail ogr-mono',
   // 'ogr-btn ogr-btn-primary ogr-nvProbe', …)
   // passed unchecked — half the page's styling was invisible to the suite.
-  const defined = new Set([...definedClasses(cssBlock, 'ogr'), ...definedClasses(quotaCssBlock, 'ogq')])
+  const defined = new Set(definedClasses(cssBlock, 'ogr'))
   const used = new Set()
   const multiWord = new Set()
   for (const match of client.matchAll(/className: '([^']+)'/g)) {
@@ -139,7 +134,7 @@ test('css: multi-class className lists are checked word by word', () => {
     for (const word of words) used.add(word)
   }
   const missing = [...used]
-    .filter((k) => k.startsWith('ogr-') || k.startsWith('ogq-'))
+    .filter((k) => k.startsWith('ogr-'))
     .filter((k) => !defined.has(k))
     .sort()
   assert.deepEqual(missing, [], `classes used but never styled: ${missing.join(', ')}`)
@@ -147,9 +142,6 @@ test('css: multi-class className lists are checked word by word', () => {
   // the regression the word-by-word sweep exists to catch.
   assert.ok(![...cssBlock.matchAll(/\/\*[\s\S]*?\*\//g)].some((m) => /\.ogr-line\{/.test(m[0])),
     'the log-line rule is a real rule, not a comment')
-  // Both kinds of prefix are in scope, or one half of the page is unchecked.
-  assert.ok([...used].some((k) => k.startsWith('ogq-')), 'the sidebar popover classes are swept')
-  assert.ok([...defined].some((k) => k.startsWith('ogq-')), 'the quota rules are collected')
   // The multi-word case must not be theoretical: these are the elements the
   // old single-token sweep could never reach.
   assert.ok(multiWord.size >= 3, `multi-class elements are swept (${multiWord.size} found)`)

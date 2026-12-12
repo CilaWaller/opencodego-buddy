@@ -13,7 +13,7 @@
 - **省流量的刷新策略**：opencode-go 与 commandcode 都按目录指纹复用上次结果；失败项有负缓存；目录没变化时跳过配置写入。手动刷新会强制全量探活。NVIDIA 段不缓存复用，按钮的含义就是「现在重测一遍」。
 - **实时刷新日志**：按增量拉取，显示拉取列表、探活结果、排除原因和写入结果。
 - **会话头注入**：为 open / opencode / opencode-go 的 LLM 流请求注入 `x-opencode-session`，保持提示缓存。默认 `uuid` 模式（不把 DSH 内部会话 id 发给 relay）。
-- **剩余额度显示**：左侧边栏底部有一张 `OpenCode` 卡片；「OpenCode Go」页下方显示滚动 / 每周 / 每月三个窗口的剩余百分比和距下次重置的倒计时。侧栏入口开关在「刷新」页。
+- **剩余额度显示**：「OpenCode Go」页下方显示滚动 / 每周 / 每月三个窗口的剩余百分比和距下次重置的倒计时（侧栏额度条已移除，设置页是唯一的额度视图）。
 - **设置持久化**：自动刷新规则、目录缓存和负缓存写入 `~/.dsh/opencodego-buddy-state.json`；Command Code 的目录缓存与探活结果写入 `~/.dsh/commandcode-buddy-state.json`；NVIDIA 的探活结果与延迟写入 `~/.dsh/nvidia-buddy-state.json`；用量账本写入 `~/.dsh/opencodego-buddy-usage.json`，重启 DSH 后都不会丢。
 
 ## 前置条件

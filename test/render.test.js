@@ -227,7 +227,6 @@ function remoteStubs() {
       refresh: async () => ({ started: true }),
       abort: async () => ({ aborted: false }),
       setSchedule: async (next) => next,
-      setSidebar: async (enabled) => ({ sidebar: enabled !== false }),
       clearLogs: async () => ({ ok: true }),
       refreshUsage: async () => ({}),
     },
@@ -318,7 +317,7 @@ test('render: all five pages mount and render content without throwing', async (
     ['NV', ['一键探活', '测速', '不可用']],
     // The next-fire moved from a trailing hint to a first-class row: its
     // label is the title now, and the schedule hint fills it when disabled.
-    ['刷新', ['自动刷新', '侧栏入口', '下次自动刷新']],
+    ['刷新', ['自动刷新', '下次自动刷新']],
     ['用量', ['按路由', '按模型', 'OpenCode Go', 'Command Code', 'NVIDIA', '52', '逐小时', '时', '天', '周']],
   ]
   const seen = {}
@@ -335,12 +334,9 @@ test('render: all five pages mount and render content without throwing', async (
       `the ${label} page renders no placeholder`)
   }
 
-  // The balance belongs to the log page only, and the sidebar switch to the
-  // refresh page only: the two must not travel together.
-  assert.ok(seen['OC'].includes('订阅余额') && !seen['OC'].includes('侧栏入口'),
-    'the model list page shows the balance without the sidebar switch')
-  assert.ok(seen['刷新'].includes('侧栏入口') && !seen['刷新'].includes('订阅余额'),
-    'the refresh page shows the switch without the balance')
+  // The balance belongs to the log page only.
+  assert.ok(seen['OC'].includes('订阅余额') && !seen['刷新'].includes('订阅余额'),
+    'the balance stays on the model list page')
   // The usage page counts traffic, and says it is not the subscription balance.
   assert.ok(seen['用量'].includes('52'), 'a measured rate renders')
   assert.ok(/也非订阅余额/.test(seen['用量']), 'the scope note is present')

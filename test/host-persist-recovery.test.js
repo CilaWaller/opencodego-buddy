@@ -63,12 +63,12 @@ test('persist: a write that fails once does not disable it forever', async () =>
     // restart and no manual reset. The old sticky flag kept writing disabled
     // for the rest of the session, silently losing every later change.
     unlinkSync(blocker)
-    service.setSidebar(false)
+    service.setSchedule({ ...service.status().schedule, enabled: true })
     await new Promise((resolve) => setTimeout(resolve, 500))
 
     assert.ok(existsSync(process.env.OPENCODEGO_BUDDY_STATE), 'persistence recovered after the cause cleared')
     const written = JSON.parse(readFileSync(process.env.OPENCODEGO_BUDDY_STATE, 'utf8'))
-    assert.equal(written.sidebar, false)
+    assert.equal(written.schedule.enabled, true)
     assert.equal(written.schedule.mode, 'daily')
   } finally {
     for (const [key, value] of Object.entries(prev)) {

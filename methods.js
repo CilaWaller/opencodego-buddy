@@ -31,7 +31,6 @@ export const METHODS = [
     result: 'StatusResult',
   },
   { method: 'setSchedule', params: [{ name: 'next', type: 'Schedule' }], result: 'Schedule' },
-  { method: 'setSidebar', params: [{ name: 'enabled', type: 'boolean' }], result: 'SidebarPref' },
   { method: 'clearLogs', params: [], result: 'ClearResult' },
   { method: 'usage', params: [], result: 'UsageResult' },
   { method: 'refreshUsage', params: [], result: 'UsageResult' },

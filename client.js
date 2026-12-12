@@ -120,10 +120,6 @@ window.__ModuleLoader__.load({
       sessionIdle: '待命',
       sessionHits: (n, at) => `命中 ${n} 次 · 最近 ${at}`,
       quotaTitle: '剩余额度显示',
-      sidebarEntry: '侧栏入口',
-      sidebarOn: '已显示',
-      sidebarOff: '已隐藏',
-      sidebarHint: '在侧栏底部显示额度状态灯；关闭后仍可在此查看。',
       clear: '清除',
       lastRefresh: '最近一次刷新',
       failed: (e) => `失败：${e}`,
@@ -153,8 +149,6 @@ window.__ModuleLoader__.load({
       resetMin: (m) => `${m} 分钟后重置`,
       resetHour: (hh, mm) => `${hh} 小时${mm ? ` ${mm} 分` : ''}后重置`,
       resetDay: (d, hh) => `${d} 天${hh ? ` ${hh} 小时` : ''}后重置`,
-      quotaTip: (label, used, left, reset) => `${label} · 已用 ${used} · 剩余 ${left} · 重置 ${reset}`,
-      noData: (label) => `${label}：暂无数据`,
       noDataShort: '暂无数据',
       unknown: '未知',
       weekdaysShort: [
@@ -308,10 +302,6 @@ window.__ModuleLoader__.load({
       sessionIdle: 'Standby',
       sessionHits: (n, at) => `${n} hit${n === 1 ? '' : 's'} · last ${at}`,
       quotaTitle: 'Remaining quota',
-      sidebarEntry: 'Sidebar entry',
-      sidebarOn: 'Visible',
-      sidebarOff: 'Hidden',
-      sidebarHint: 'Shows a quota light in the sidebar footer; hidden ones stay readable here.',
       clear: 'Clear',
       lastRefresh: 'Last refresh',
       failed: (e) => `Failed: ${e}`,
@@ -341,8 +331,6 @@ window.__ModuleLoader__.load({
       resetMin: (m) => `resets in ${m} min`,
       resetHour: (hh, mm) => `resets in ${hh}h${mm ? ` ${mm}m` : ''}`,
       resetDay: (d, hh) => `resets in ${d}d${hh ? ` ${hh}h` : ''}`,
-      quotaTip: (label, used, left, reset) => `${label} · used ${used} · left ${left} · reset ${reset}`,
-      noData: (label) => `${label}: no data`,
       noDataShort: 'No data',
       unknown: 'unknown',
       weekdaysShort: [
@@ -498,7 +486,6 @@ window.__ModuleLoader__.load({
         desc('applyCatalog', ['scope', 'ids']),
         desc('status', ['cursor', 'epoch']),
         desc('setSchedule', ['next']),
-        desc('setSidebar', ['enabled']),
         desc('clearLogs'),
         desc('usage'),
         desc('refreshUsage'),
@@ -999,49 +986,6 @@ window.__ModuleLoader__.load({
 @media(max-width:700px){.ogr-head{flex-direction:column}.ogr-headActions{width:100%}.ogr-log{height:280px}}
 `
 
-    // Quota visuals. The sidebar shows a one-line status light; hovering (or
-    // focusing) it reveals the three windows in a fixed-position popover, so it
-    // never crowds the footer row it shares with other plugins' actions. The
-    // Settings page keeps the full three-row block (QuotaBlock).
-    const quotaCss = `
-/* ── three-row detail (popover + Settings block) ─────────────────────── */
-.ogq-row{margin-top:12px}
-/* label never wraps: a 2-char Chinese label must stay on one line even in the
-   narrow sidebar; the reset countdown sits right after the label, the value
-   sits at the far right. */
-.ogq-line{display:flex;align-items:baseline;justify-content:space-between;gap:8px;line-height:18px;font-size:12.5px}
-.ogq-label{flex:none;white-space:nowrap;color:var(--dsw-alias-label-secondary)}
-.ogq-value{flex:none;margin-left:auto;font-weight:600;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary)}
-.ogq-track{margin-top:6px;height:6px;border-radius:999px;background:var(--dsw-alias-bg-layer-3);overflow:hidden}
-.ogq-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,color-mix(in srgb,var(--dsw-alias-state-success-primary,var(--dsw-alias-brand-primary)) 58%,var(--dsw-alias-bg-layer-2)),color-mix(in srgb,var(--dsw-alias-state-success-primary,var(--dsw-alias-brand-primary)) 32%,var(--dsw-alias-bg-layer-2)));transition:width .35s ease}
-.ogq-row[data-tone='warn'] .ogq-fill{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,var(--dsw-alias-brand-primary)) 58%,var(--dsw-alias-bg-layer-2))}
-.ogq-row[data-tone='bad'] .ogq-fill{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,var(--dsw-alias-brand-primary)) 58%,var(--dsw-alias-bg-layer-2))}
-.ogq-row[data-tone='none'] .ogq-fill{background:var(--dsw-alias-bg-layer-3)}
-/* Reset text rides the label line, in the muted tertiary tone. */
-.ogq-reset{font-size:10px;line-height:14px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}
-.ogq-err{margin-top:7px;font-size:10px;line-height:13px;color:var(--dsw-alias-state-error-primary,var(--dsw-alias-label-primary));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* ── one-line status light (sidebar footer) ──────────────────────────── */
-/* A small rounded rectangle split into three equal segments, one per window
-   (rolling / weekly / monthly). Each segment is tinted by that window's
-   remaining level in soft pastel tones. Fixed and non-growing: a flexible
-   basis let it expand into the footer row and squeeze the 导入会话 / 更多
-   buttons beside it. Hover/focus opens the detail popover. */
-.ogq-bars{position:relative;box-sizing:border-box;display:inline-flex;gap:2px;height:14px;flex:0 0 auto;width:52px;min-width:32px;max-width:52px;padding:2px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);border:0.5px solid var(--dsw-alias-border-l2);cursor:default;outline:none;overflow:hidden}
-.ogq-bars:focus-visible{border-color:var(--dsw-alias-border-selected);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-border-selected,var(--dsw-alias-brand-primary)) 30%,transparent)}
-.ogq-seg{flex:1 1 0;min-width:0;border-radius:999px;background:var(--dsw-alias-bg-layer-3);transition:background .25s ease}
-/* Stronger 60% mix so the three states are clearly visible in both themes. */
-.ogq-seg[data-tone='ok']{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,var(--dsw-alias-brand-primary)) 60%,var(--dsw-alias-bg-layer-2))}
-.ogq-seg[data-tone='warn']{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,var(--dsw-alias-brand-primary)) 60%,var(--dsw-alias-bg-layer-2))}
-.ogq-seg[data-tone='bad']{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,var(--dsw-alias-brand-primary)) 60%,var(--dsw-alias-bg-layer-2))}
-.ogq-seg[data-tone='none']{background:var(--dsw-alias-bg-layer-3)}
-/* Popover is fixed-positioned from the chip rect so a clipping ancestor (the
-   sidebar's overflow:hidden) cannot cut it off. */
-.ogq-pop{position:fixed;z-index:90;box-sizing:border-box;width:236px;padding:10px 12px 12px;border-radius:10px;background:var(--dsw-alias-bg-layer-2);border:0.5px solid var(--dsw-alias-border-l2);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);pointer-events:none}
-.ogq-pop-head{font-weight:600;font-size:12px;margin-bottom:2px;color:var(--dsw-alias-label-primary)}
-/* A popover inside a menu would be redundant/clipped — hide the chip there. */
-[role='menu'] .ogq-bars{display:none !important}
-`
-
     const EMPTY_QUOTA = {
       rolling: { found: false },
       weekly: { found: false },
@@ -1056,27 +1000,6 @@ window.__ModuleLoader__.load({
     let quotaInFlight = null
     // Consecutive quota-poll failures; drives the backoff, reset on success.
     let quotaFails = 0
-
-    // Sidebar-entry preference shared by the sidebar card (reads it) and the
-    // Settings toggle (writes it). Kept at module scope so the two slot
-    // components — which never see each other's props — agree instantly.
-    let sidebarPref = true
-    const sidebarPrefSubs = new Set()
-    function setSidebarPref(next) {
-      const value = next !== false
-      if (value === sidebarPref) return
-      sidebarPref = value
-      for (const fn of sidebarPrefSubs) fn()
-    }
-    function useSidebarPref() {
-      const [, force] = useState(0)
-      useEffect(() => {
-        const fn = () => force((n) => n + 1)
-        sidebarPrefSubs.add(fn)
-        return () => { sidebarPrefSubs.delete(fn) }
-      }, [])
-      return sidebarPref
-    }
 
     function stopQuota() {
       if (quotaTimer) {
@@ -1168,103 +1091,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function QuotaRows({ data }) {
-      useLocaleTick()
-      const rows = ['rolling', 'weekly', 'monthly'].map((key) => {
-        const w = (data && data.windows && data.windows[key]) || {}
-        const pct = Number.isFinite(w.remainingPercent)
-          ? Math.max(0, Math.min(100, w.remainingPercent)) : null
-        const text = pct === null ? '–' : `${Math.round(pct)}%`
-        const tone = quotaTone(pct)
-        const resetText = quotaUntil(w.resetsAt)
-        const usedText = Number.isFinite(w.usedPercent) ? `${Math.round(w.usedPercent)}%` : '–'
-        const tip = w.found
-          ? T.quotaTip(T[key], usedText, text, fmtTime(w.resetsAt) || T.unknown)
-          : T.noData(T[key])
-        const resetInline = resetText || (w.found ? T.unknown : T.noDataShort)
-        return h('div', { key, className: 'ogq-row', 'data-tone': tone, title: tip },
-          h('div', { className: 'ogq-line' },
-            h('span', { className: 'ogq-label' }, T[key]),
-            h('span', { className: 'ogq-reset' }, resetInline),
-            h('span', { className: 'ogq-value' }, text),
-          ),
-          h('div', { className: 'ogq-track' },
-            h('div', {
-              className: 'ogq-fill',
-              style: { width: pct === null ? '0%' : `${pct}%` },
-            }),
-          ),
-        )
-      })
-      const hasData = !!(data && data.windows
-        && ['rolling', 'weekly', 'monthly'].some((k) => data.windows[k] && data.windows[k].found))
-      if (data && data.error && !hasData) {
-        rows.push(h('div', { key: 'err', className: 'ogq-err', title: data.error }, data.error))
-      }
-      return rows
-    }
-
-    function QuotaCard({ wide }) {
-      useLocaleTick()
-      // The hook runs unconditionally, but disabled in the collapsed rail or
-      // when the sidebar entry is off, so no poller stays alive invisibly.
-      const enabled = useSidebarPref()
-      const data = useQuota(!!wide && enabled)
-      const chipRef = useRef(null)
-      const [pop, setPop] = useState(null)
-      if (!wide || !enabled) return null
-      // One segment per window, each tinted by its own remaining level.
-      const segs = ['rolling', 'weekly', 'monthly'].map((k) => {
-        const w = (data && data.windows && data.windows[k]) || {}
-        const pct = Number.isFinite(w.remainingPercent) ? w.remainingPercent : null
-        const tone = quotaTone(pct)
-        return { k, pct, tone }
-      })
-      const summary = segs
-        .map((s) => `${T[s.k]} ${s.pct === null ? '–' : `${Math.round(s.pct)}%`}`)
-        .join(' · ')
-      const show = () => {
-        const el = chipRef.current
-        if (!el || typeof el.getBoundingClientRect !== 'function') return
-        const r = el.getBoundingClientRect()
-        const viewport = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 0
-        setPop({
-          left: Math.max(8, Math.min(Math.round(r.left), (window.innerWidth || 0) - 244)),
-          bottom: Math.max(8, Math.round(viewport - r.top + 8)),
-        })
-      }
-      const hide = () => setPop(null)
-      return h('div', {
-        className: 'ogq-bars',
-        ref: chipRef,
-        tabIndex: 0,
-        role: 'img',
-        'aria-label': `${T.quotaTitle} · ${summary}`,
-        title: summary,
-        onMouseEnter: show,
-        onMouseLeave: hide,
-        onFocus: show,
-        onBlur: hide,
-      },
-        h('style', null, quotaCss),
-        segs.map((s) => h('span', { key: s.k, className: 'ogq-seg', 'data-tone': s.tone, 'aria-hidden': 'true' })),
-        pop
-          ? h('div', { className: 'ogq-pop', role: 'tooltip', style: { left: `${pop.left}px`, bottom: `${pop.bottom}px` } },
-            h('div', { className: 'ogq-pop-head' }, T.quotaTitle),
-            h(QuotaRows, { data }),
-          )
-          : null,
-      )
-    }
-
-    /**
-     * The three subscription windows as balance cards.
-     *
-     * No longer a tab of its own: the balance is context for the log printed
-     * above it, not a destination. The sidebar switch deliberately did not
-     * travel with it — that control belongs with the refresh settings.
-     */
-    function QuotaCards() {
+function QuotaCards() {
       useLocaleTick()
       const data = useQuota(true)
       // CodeArts-style balance cards: one big number per window plus a thin bar.
@@ -1420,45 +1247,6 @@ window.__ModuleLoader__.load({
       ])
     }
 
-    /**
-     * The sidebar quota-entry switch, moved under the refresh schedule.
-     *
-     * It stays on this page rather than beside the balance it controls: the
-     * balance now shares the log page, and a display control belongs with
-     * the other display controls, not between the reader and the numbers.
-     */
-    function SidebarToggle() {
-      useLocaleTick()
-      const sidebarOn = useSidebarPref()
-      const [saving, setSaving] = useState(false)
-      const toggleSidebar = async () => {
-        if (saving) return
-        const next = !sidebarOn
-        setSaving(true)
-        setSidebarPref(next) // optimistic; reverted below on failure
-        try {
-          unwrap(await apiOf().setSidebar(next), 'setSidebar')
-        } catch {
-          setSidebarPref(sidebarOn)
-        } finally {
-          setSaving(false)
-        }
-      }
-      return h('div', { className: 'ogr-entry' },
-        h('div', { className: 'ogr-row' },
-          h('span', { className: 'ogr-label' }, T.sidebarEntry),
-          h('span', { className: 'ogr-switch-group' },
-            h('span', { className: 'ogr-switch-copy' }, sidebarOn ? T.sidebarOn : T.sidebarOff),
-            h('button', {
-              className: 'ogr-switch', 'data-on': sidebarOn ? '1' : '0',
-              role: 'switch', 'aria-checked': sidebarOn, 'aria-label': T.sidebarEntry,
-              disabled: saving, onClick: toggleSidebar,
-            }, h('span', { className: 'ogr-switch-thumb', 'aria-hidden': 'true' })),
-          ),
-        ),
-        h('p', { className: 'ogr-hint', style: { margin: '6px 0 0' } }, T.sidebarHint),
-      )
-    }
 
     // ── NVIDIA tab ────────────────────────────────────────────────────────
     // One button, verdicts and latencies, nothing else. The page exists to
@@ -2290,10 +2078,6 @@ window.__ModuleLoader__.load({
               }
               if (ccSnapPoll && Number.isFinite(ccSnapPoll.logSeq)) ccCursorRef.current = ccSnapPoll.logSeq
 
-              // Keep the sidebar card's visibility in sync with the saved pref.
-              if (snapshot.prefs && typeof snapshot.prefs.sidebar === 'boolean') {
-                setSidebarPref(snapshot.prefs.sidebar)
-              }
 
               // Don't let a snapshot requested before a local edit clobber the
               // just-saved control state.
@@ -2972,7 +2756,7 @@ window.__ModuleLoader__.load({
               // host has no way to know which tab the user is on.
               onNvidia ? h(NvTab, { actRef: nvAct, onBusy: onNvReport }) : null,
               tab === 'refresh'
-                ? h('div', null, refreshPage, h(SidebarToggle), sessionPage)
+                ? h('div', null, refreshPage, sessionPage)
                 : null,
               onUsage ? h(UsagePage) : null,
             ),
@@ -3016,13 +2800,6 @@ window.__ModuleLoader__.load({
         label: () => T.title,
       }, Panel)))
 
-      // Quota card sits in the sidebar foot stack, above the user/account
-      // row. The slot owner passes `wide`, so the card hides in the rail.
-      stops.push(ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
-        name: 'sidebar.footer.action',
-        id: 'og-quota',
-        order: 10,
-      }, QuotaCard)))
       ctx.effect(() => () => { for (const stop of stops) if (typeof stop === 'function') stop() })
 
       // Mount both namespaces as ONE contribution (see MOUNT_CONTRIBUTION).
